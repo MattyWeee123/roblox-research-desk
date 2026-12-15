@@ -2,7 +2,7 @@
 
 Offline plan by default. --input reads a Virlo response, a list of date-range
 responses, or (with --check) a mapping from platform to search response.
-Only --live spends credits. Nothing is written to disk.
+Only --live spends credits. Only budget reservations are written to disk.
 
 https://dev.virlo.ai/docs/topic-trends
 https://dev.virlo.ai/docs/search
@@ -155,6 +155,12 @@ def main(argv=None):
     if args.live and not key:
         print(json.dumps({"error": "Live access requires a Virlo key in Keychain or VIRLO_API_KEY."}))
         return 2
+    if args.live:
+        error = virlo_access.reserve(key, "subject" if args.check else "topics",
+                                     5 * len(queries) if args.check else 25 * len(paths))
+        if error:
+            print(json.dumps({"error": error}))
+            return 2
     if args.live or args.input:
         try:
             raw = json.loads(args.input.read_text(encoding="utf-8")) if args.input else None

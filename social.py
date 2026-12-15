@@ -1,4 +1,4 @@
-"""Optional Virlo discovery. Offline unless --live is explicit. No writes or retries.
+"""Optional Virlo discovery. Offline unless --live is explicit. Only budget reservations persist.
 
 Provider schemas and prices: https://dev.virlo.ai/docs/search
 and https://dev.virlo.ai/docs/content-trends
@@ -183,6 +183,11 @@ def main(argv=None):
     if args.live and not key:
         print(json.dumps({"error": "Live access requires a Virlo key in Keychain or VIRLO_API_KEY."}))
         return 2
+    if args.live:
+        error = virlo_access.reserve(key, "social", 5 * args.pages * len(platforms) + 25 * args.formats)
+        if error:
+            print(json.dumps({"error": error}))
+            return 2
     bundle = {}
     if args.input:
         try:
@@ -199,6 +204,9 @@ def main(argv=None):
             return 2
     failed = False
     for name in platforms + (["formats"] if args.formats else []):
+        if failed and args.live:
+            result[name] = {"flags": ["not_requested_after_error"]}
+            continue
         try:
             if name == "formats":
                 result[name] = formats(request(key) if key else bundle[name], now)

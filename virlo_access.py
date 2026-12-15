@@ -1,15 +1,22 @@
 """Use a Virlo team key without putting it in project files or command arguments."""
 import argparse
+from datetime import datetime, timedelta
 import http.client
 import json
 import os
+from pathlib import Path
 import re
 import subprocess
 import sys
 
+import tracker
+from screen import LOCAL
+
 SERVICE = "ai.virlo.roblox-research-desk"
 ACCOUNT = "weekly-market-research"
 SECURITY = "/usr/bin/security"
+LEDGER = Path(__file__).resolve().parent / ".desk" / "virlo"
+WEEKLY_LIMIT = 65
 
 
 def from_keychain():
@@ -35,12 +42,48 @@ def balance(key):
         r = conn.getresponse()
         if r.status != 200:
             return {"verified": False, "http_status": r.status}
-        n = json.loads(r.read(65536))["data"]["credits_remaining"]
+        data = json.loads(r.read(65536))["data"]
+        n = data["credits_remaining"]
         if type(n) is not int or n < 0:
             raise ValueError("Unexpected balance format")
-        return {"verified": True, "credits_remaining": n}
+        result = {"verified": True, "credits_remaining": n}
+        refill = data.get("auto_top_up")
+        if isinstance(refill, dict) and type(refill.get("enabled")) is bool:
+            result["auto_top_up"] = refill["enabled"]
+        return result
     finally:
         conn.close()
+
+
+def reserve(key, stage, credits):
+    """Before a live batch, reserve its maximum cost once. Never refund ambiguous failures."""
+    if (stage not in ("topics", "subject", "social") or type(credits) is not int
+            or not 0 < credits <= WEEKLY_LIMIT):
+        return "Invalid batch or over the weekly Virlo limit."
+    try:
+        account = balance(key)
+        if account.get("auto_top_up") is not False:
+            return "Cannot verify automatic refills are off. Use free sources."
+        if account["credits_remaining"] < credits:
+            return "Insufficient prepaid Virlo credits. Use free sources."
+        with tracker.lock(LEDGER / "budget.lock"):
+            today = datetime.now(LOCAL).date()
+            week = today - timedelta(days=today.weekday())
+            path = LEDGER / f"{week}.json"
+            used = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+            if not isinstance(used, dict) or any(
+                    k not in ("topics", "subject", "social") or type(v) is not int or v <= 0
+                    for k, v in used.items()):
+                raise ValueError()
+            if stage in used:
+                return "This Virlo stage is already reserved this week. No paid retries."
+            if sum(used.values()) + credits > WEEKLY_LIMIT:
+                return "Weekly Virlo limit reached. Use free sources."
+            used[stage] = credits
+            tracker.atomic_write(path, json.dumps(used))
+    except (OSError, http.client.HTTPException, ValueError, TypeError, KeyError, AttributeError):
+        return "Cannot verify Virlo balance or local budget. No paid requests sent."
+    return None
 
 
 def save_new(key):

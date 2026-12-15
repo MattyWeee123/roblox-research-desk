@@ -67,6 +67,14 @@ Default commands only print requests and cost estimates. Append `--input FILE` f
 
 A week plus one subject check costs up to $0.65 in usage at the documented rates. Top-up terms are separate. Report actual coverage. A dry run, an empty page or a source we could not access supplies no positive evidence.
 
+For a weekly study with explicit authorization to use 65 prepaid credits, the lead runs the following after chart collection. Confirm [topic](https://dev.virlo.ai/docs/topic-trends) and [search](https://dev.virlo.ai/docs/search) rates still fit first. If rates or available funds are uncertain, use public leads and flag the gap.
+
+1. Run `python3 virlo_access.py check`. Require verified access, automatic refills off and at least 65 credits before starting the full scan. Run `python3 topic_trends.py --live` once for the global sample. Flag missing dates, especially during the 7 a.m. Eastern refresh.
+2. If the evidence warrants a named subject, run `python3 topic_trends.py --check 'subject' --live` once for the three platforms. Check the applied filters. Skip if there is no candidate. Do not use paid format queries, other regions, retries, extra pages or paid research agents under this allowance.
+3. Check the balance again for free. Report the observed change separately from the maximum reserved. Other team activity may affect it. If a step fails, stop paid work, mark gaps and continue with free evidence.
+
+Both live CLIs reserve a batch's maximum cost under a shared lock before dispatch. The limit is 65 credits per Eastern calendar week starting Monday, across this checkout. The ledger in `.desk/virlo/` stores only stage names and reserved credit counts. Leave it in place across runs. A failed request or empty result retains its reservation to prevent accidental repeat charges. The local limit does not govern other clients or Virlo team members.
+
 ## Choose one decision
 
 At `fit`, storyboard the first minute twice from the same starting position. A different free choice must lead to a visibly different outcome on a phone even with the interface hidden. Describe the changed next move. Before a build this is a design sketch. After authorization verify it with ordinary solo play.

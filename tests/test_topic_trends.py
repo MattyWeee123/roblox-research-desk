@@ -31,6 +31,7 @@ def envelope(*items, day=TODAY):
 
 class TopicTests(unittest.TestCase):
     def setUp(self):
+        self.reserve = patch("virlo_access.reserve", return_value=None).start()
         patch("virlo_access.from_keychain", return_value="").start()
         self.network = patch("http.client.HTTPSConnection").start()
         patch("topic_trends.datetime").start().now.return_value = NOW

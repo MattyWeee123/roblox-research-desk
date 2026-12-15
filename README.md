@@ -54,6 +54,8 @@ Read [the decision procedure](METHOD.md). Reviewers first extract player decisio
 
 On macOS, copy a newly generated key from [Virlo](https://dev.virlo.ai/dashboard/api-keys) and run `python3 virlo_access.py import-clipboard`. This uses the free balance endpoint, stores the validated key in macOS Keychain and clears the copied token after a successful save. It does not replace an existing key. Check the connection with `python3 virlo_access.py check`. The process environment variable `VIRLO_API_KEY` takes precedence if set. No key is needed for offline plans or exports. Keep tokens out of chat, Git, shell arguments, automation instructions and dashboard notes.
 
+Both live commands require prepaid credit and confirmed automatic refills off. They share a [65-credit weekly limit](METHOD.md#virlo-access) in this checkout. Only the authorized weekly lead should spend it. No subscription or recurring payment is required.
+
 ## Recovery and privacy
 
 - **Reopen or resume** with `python3 desk.py start`. It reuses today's run, including completed work. Inspect `python3 desk.py status RUN` and `python3 desk.py queue RUN`, replacing RUN with the ID. After a workflow revision the next start preserves the old run by ID, reuses verified same-day chart and video receipts, and reopens loop analysis under the new procedure.

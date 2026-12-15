@@ -22,6 +22,7 @@ def page(*videos, **changes):
 
 class SocialTests(unittest.TestCase):
     def setUp(self):
+        self.reserve = patch("virlo_access.reserve", return_value=None).start()
         patch("virlo_access.from_keychain", return_value="").start()
         self.network = patch("social.http.client.HTTPSConnection").start()
         patch.dict("os.environ", {"VIRLO_API_KEY": "fake-secret"}).start()
