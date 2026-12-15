@@ -22,8 +22,9 @@ def page(*videos, **changes):
 
 class SocialTests(unittest.TestCase):
     def setUp(self):
+        patch("virlo_access.from_keychain", return_value="").start()
         self.network = patch("social.http.client.HTTPSConnection").start()
-        patch.dict("social.os.environ", {"VIRLO_API_KEY": "fake-secret"}).start()
+        patch.dict("os.environ", {"VIRLO_API_KEY": "fake-secret"}).start()
         self.addCleanup(patch.stopall)
 
     def cli(self, *args, status=0):
@@ -44,7 +45,7 @@ class SocialTests(unittest.TestCase):
         self.network.assert_not_called()
 
     def test_key_and_explicit_live_required(self):
-        with patch.dict("social.os.environ", {}, clear=True):
+        with patch.dict("os.environ", {}, clear=True):
             self.cli("--live", status=2)
         self.network.assert_not_called()
 

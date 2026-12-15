@@ -7,7 +7,7 @@ import argparse
 from datetime import datetime, timedelta, timezone
 import http.client
 import json
-import os
+import virlo_access
 from pathlib import Path
 import re
 from urllib.parse import urlsplit
@@ -157,7 +157,7 @@ ERRORS = (ValueError, OSError, http.client.HTTPException, TypeError, KeyError, A
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--live", action="store_true", help="Spend Virlo credits with VIRLO_API_KEY")
+    mode.add_argument("--live", action="store_true", help="Spend Virlo credits using the configured key")
     mode.add_argument("--input", type=Path, help="Offline provider response or bundle keyed by platform")
     parser.add_argument("--platform", choices=PATHS)
     parser.add_argument("--pages", type=int, default=1, help="Live pages per platform, 1 to 40")
@@ -179,9 +179,9 @@ def main(argv=None):
         print(json.dumps(result))
         return 0
 
-    key = os.environ.get("VIRLO_API_KEY", "").strip() if args.live else ""
+    key = virlo_access.credential() if args.live else ""
     if args.live and not key:
-        print(json.dumps({"error": "Live access requires VIRLO_API_KEY."}))
+        print(json.dumps({"error": "Live access requires a Virlo key in Keychain or VIRLO_API_KEY."}))
         return 2
     bundle = {}
     if args.input:

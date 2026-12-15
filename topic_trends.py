@@ -11,7 +11,7 @@ import argparse
 from datetime import date, datetime, timedelta, timezone
 import http.client
 import json
-import os
+import virlo_access
 from pathlib import Path
 from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
@@ -151,9 +151,9 @@ def main(argv=None):
         dates, paths = lists(args.region, now, args.today)
         result.update(region=args.region, local_dates=dates, queries=paths,
                       live_estimate_usd=.25 * len(paths))
-    key = os.environ.get("VIRLO_API_KEY", "").strip() if args.live else ""
+    key = virlo_access.credential() if args.live else ""
     if args.live and not key:
-        print(json.dumps({"error": "Live access requires VIRLO_API_KEY."}))
+        print(json.dumps({"error": "Live access requires a Virlo key in Keychain or VIRLO_API_KEY."}))
         return 2
     if args.live or args.input:
         try:

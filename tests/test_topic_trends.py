@@ -31,6 +31,7 @@ def envelope(*items, day=TODAY):
 
 class TopicTests(unittest.TestCase):
     def setUp(self):
+        patch("virlo_access.from_keychain", return_value="").start()
         self.network = patch("http.client.HTTPSConnection").start()
         patch("topic_trends.datetime").start().now.return_value = NOW
         patch.dict("os.environ", {"VIRLO_API_KEY": "classified"}).start()

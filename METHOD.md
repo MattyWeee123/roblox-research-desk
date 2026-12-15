@@ -56,7 +56,7 @@ Research in parallel with the game reviews. Keep three questions separate. What 
 
 ### Virlo access
 
-Default commands only print requests and cost estimates. Append `--input FILE` for authorized offline JSON. Only an approved budget and VIRLO_API_KEY permit `--live`. Never print keys, open accounts, retry paid calls or fetch additional pages without authorization.
+Default commands only print requests and cost estimates. Append `--input FILE` for authorized offline JSON. Only an approved budget and a key in macOS Keychain or VIRLO_API_KEY permit `--live`. Use `python3 virlo_access.py check` for a free balance check. Never print keys, open accounts, retry paid calls or fetch additional pages without authorization.
 
 | Command | Authorized input | Planned metered cost if live |
 | --- | --- | ---: |
