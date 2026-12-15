@@ -88,9 +88,11 @@ class EvidenceTests(TestCase):
 
     def test_order_and_coverage(self):
         ids = list(tracker.tasks(self.run))
-        self.assertEqual(len(ids), 266)
+        self.assertEqual(len(ids), 267)
         self.assertEqual(ids[-3:], ["proposal", "evaluation", "report"])
         self.assertIn("trend.instagram", tracker.prerequisites(self.run, "format"))
+        self.assertIn("trend.instagram", tracker.prerequisites(self.run, "subject"))
+        self.assertIn("subject", tracker.prerequisites(self.run, "format"))
         self.assertNotIn("trend.instagram", tracker.prerequisites(self.run, "audit"))
         self.assertIn("framework", tracker.prerequisites(self.run, "apply"))
         self.assertIn("format", tracker.prerequisites(self.run, "proposal"))

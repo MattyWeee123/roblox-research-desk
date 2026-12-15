@@ -39,24 +39,25 @@ def plan(queue=None):
         games.append(task(f"g{n}.note", f"{name} · Core loop",
                           "Trace action, feedback, retained change and next decision. Name a general design principle, scope and competing explanation in the working notes.", 30))
     trends = [
-        task("trend.roblox", "Roblox context", "Check Trending and Up-and-Coming for presentation. Keep the earnings list fixed.", 65),
-        task("trend.tiktok", "TikTok", "Check dated organic TikTok examples and audience data availability. Link evidence or record the gap.", 120),
-        task("trend.youtube", "YouTube Shorts", "Verify actual Shorts, dates, distinct creators and comparable viewer counts.", 120),
-        task("trend.instagram", "Instagram Reels", "Verify actual Reels, dates, independent creators and reposts.", 120)]
+        task("trend.roblox", "Roblox context", "Check Top Trending and Up-and-Coming for emerging subjects. Keep earnings ranks fixed.", 65),
+        task("trend.tiktok", "TikTok", "Check the subject in dated Roblox TikToks. Verify independent organic clips and comparable views.", 120),
+        task("trend.youtube", "YouTube Shorts", "Check the subject in dated Roblox Shorts. Verify independent creators and comparable views.", 120),
+        task("trend.instagram", "Instagram Reels", "Check the subject in dated Roblox Reels. Check creator baselines and cross-posts.", 120)]
     synthesis = [
         task("audit", "Check the 50 loops", "Audit source independence. Define each transferable principle, exclusions and a falsifiable test before counting.", 80),
         task("principles", "Check transferable principles", "Two separate readings per principle across all games. Count agreements, conflicts, unknowns and genre coverage.", 300),
-        task("framework", "Evaluate one framework", "State the evidence for a feasible design, what could explain it instead, and its cheapest test. Flag unresolved choices.", 90),
+        task("framework", "Scope the active tycoon", "Use the fixed solo loop. Show an immediate result, a saved upgrade that changes play, a next project and optional help from a friend.", 90),
         task("apply", "Apply the principles", "Map each supported principle to a decision and observable player behavior. Explain exclusions and scope limits.", 80),
-        task("format", "Verify one presentation", "Compare creator baselines on each platform and check whether a real gameplay moment fits. Flag unvalidated formats.", 90)]
+        task("subject", "Check the trending subject", "Name the meme, event or challenge. Check momentum and uptake by independent Roblox creators. Report verified or unverified.", 90),
+        task("format", "Verify the clip structure", "Compare creator baselines by platform. Show how the opening and payoff match real gameplay. Flag weak evidence separately.", 90)]
     brief = [
         task("proposal", "One original game", "Give one playable loop, the first reward, the next choice, a truthful clip, purchase hypothesis, effort and risks.", 70),
-        task("evaluation", "Plan the seven-day test", "Predefine the primary comparison. Separate organic TikTok reach, active replay, returns, revenue and development effort.", 50),
+        task("evaluation", "Plan the seven-day test", "Separate TikTok from Home. Check early exits, replay, returns and earnings. Label days 8–28 as pending until mature.", 50),
         task("report", "Check and deliver the brief", "Report one recommendation, evidence strength, missing data, and one decision-changing experiment. Keep lessons provisional.", 45)]
     return [
         stage("charts", "Collect Top Earning", "Worldwide · All devices · Robux spent in the past seven days.", charts),
         stage("sample", "Validate the earnings list", "Check the data and compare against last week without reranking.", sample),
         stage("games", "Review gameplay evidence", f"Verify {count} games and review {count * 3} transcripts. Flag missing evidence.", games),
-        stage("trends", "Collect format evidence", "Check Roblox, TikTok, YouTube Shorts and Instagram Reels separately.", trends),
-        stage("synthesis", "Test the principles", "Check independent evidence, apply it to one framework, then select a presentation.", synthesis),
+        stage("trends", "Collect topic and format evidence", "Check Roblox, TikTok, YouTube Shorts and Instagram Reels separately.", trends),
+        stage("synthesis", "Test the principles", "Apply the evidence to a solo-playable tycoon. Check the subject and clip structure separately.", synthesis),
         stage("brief", "Recommend one game", "One original prototype with a specific test and a clear reason to reconsider.", brief)]

@@ -6,7 +6,7 @@ import json
 import sys
 import webbrowser
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
 import dashboard
 import screen
@@ -104,6 +104,17 @@ def source_index(data, rid):
         name = f'[{label(entry["game"])}]({entry["url"]})'
         rows.append(f'| {i} | {name} | ' + ' | '.join(links) + ' |')
     chart = tasks["chart.all.E"]["source"]
+    trends = []
+    if "subject" in tasks:
+        trends = ["", "## Trend coverage", "",
+                  "| Check | State | Evidence or gap |", "| --- | --- | --- |"]
+        for key in ("trend.roblox", "trend.tiktok", "trend.youtube", "trend.instagram", "subject", "format"):
+            task = tasks[key]
+            title = label(task["title"])
+            if task["source"]:
+                link = quote(task["source"], safe=":/?&=+%#@-,._~")
+                title = f"[{title}]({link})"
+            trends.append(f'| {title} | {task["status"]} | {label(task["note"] or "")} |')
     return "\n".join([
         f'# Roblox Top Earning · {run["date"]}',
         "",
@@ -119,6 +130,7 @@ def source_index(data, rid):
         "| Rank | Game | Source 1 | Source 2 | Source 3 |",
         "| ---: | --- | --- | --- | --- |",
         *rows,
+        *trends,
     ])
 
 

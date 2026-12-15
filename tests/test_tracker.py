@@ -45,6 +45,8 @@ class WorkflowTests(TestCase):
     def mark(self, key, status="done", **kw):
         if status == "done" and key.startswith("trend."):
             kw.update(source="https://example.com/source", note="Synthetic platform coverage")
+        if status == "done" and key in {"subject", "format"}:
+            kw.setdefault("note", "unverified")
         if key == "principles" and status == "done":
             kw["readings"] = [dict(principle="Fixture", criteria="Check", exclusions="None",
                                    alternative="Other", test="Trial", readings=[
@@ -138,9 +140,36 @@ class WorkflowTests(TestCase):
         self.mark("framework")
         self.mark("apply")
         with self.assertRaisesRegex(ValueError, "trend.instagram"):
+            self.mark("subject")
+        for key in ("trend.roblox", "trend.tiktok", "trend.youtube"):
+            self.mark(key)
+        self.mark("trend.instagram", "skipped", note="No public evidence")
+        with self.assertRaisesRegex(ValueError, "subject"):
             self.mark("format")
+        with self.assertRaisesRegex(ValueError, "public source"):
+            self.mark("subject", note="verified")
+        self.mark("subject", note="verified", source="https://example.com/subject")
+        with self.assertRaisesRegex(ValueError, "locked"):
+            self.mark("trend.instagram", "running")
         with self.assertRaisesRegex(ValueError, "format"):
             self.mark("proposal")
+        self.mark("format", note="unverified")
+        index = desk.source_index(self.data, self.rid)
+        self.assertIn("https://example.com/subject) | done | verified", index)
+        self.assertIn("clip structure | done | unverified", index)
+        self.assertIn("skipped | No public evidence", index)
+
+    def test_charts_alone_cannot_verify_a_topic_or_format(self):
+        with tracker.edit(self.data, self.rid) as run:
+            for task in tracker.tasks(run).values():
+                if task["id"] == "subject":
+                    break
+                task["status"] = "skipped" if task["id"].startswith("trend.") else "done"
+            tracker.tasks(run)["trend.roblox"]["status"] = "done"
+        for key in ("subject", "format"):
+            with self.assertRaisesRegex(ValueError, "social evidence"):
+                self.mark(key, note="verified", source="https://example.com/chart")
+            self.mark(key, note="unverified")
 
     def test_concurrent_workers_and_complete_run(self):
         with ThreadPoolExecutor(max_workers=6) as pool:

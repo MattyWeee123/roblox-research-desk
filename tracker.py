@@ -18,7 +18,7 @@ VIDEO = re.compile(r"g[1-9][0-9]*\.v[1-3]")
 TERMINAL = {"done", "skipped"}
 STATES = TERMINAL | {"running", "waiting", "failed"}
 URL_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be"}
-WORKFLOW = "one-prototype-v1"
+WORKFLOW = "one-prototype-v2"
 
 
 def now():
@@ -166,7 +166,7 @@ def prerequisites(run, key):
     if stage_id == "synthesis":
         before = [t["id"] for t in stages[2]["tasks"]]
         order = [t["id"] for t in stages[4]["tasks"]]
-        if key == "format" or "format" not in order:
+        if key in {"subject", "format"} or "format" not in order:
             before += [t["id"] for t in stages[3]["tasks"]]
         return before + order[:order.index(key)]
     if stage_id == "brief":
@@ -242,7 +242,7 @@ def mark(data, rid, key, status, *, worker="Coordinator", note="", source=None,
             if t["status"] == "skipped":
                 dependent = key.split(".")[0] + ".note"
                 if key.startswith("trend."):
-                    dependent = "format" if "format" in all_tasks else "audit"
+                    dependent = next(k for k in ("subject", "format", "audit") if k in all_tasks)
                 if all_tasks[dependent]["status"] != "pending":
                     raise ValueError(f"Evidence is locked after {dependent} starts.")
             missing = [k for k in prerequisites(run, key) if all_tasks[k]["status"] not in TERMINAL]
@@ -250,6 +250,13 @@ def mark(data, rid, key, status, *, worker="Coordinator", note="", source=None,
                 raise ValueError("Resolve first: " + ", ".join(missing))
             if status == "done" and key.startswith("trend.") and (not source or not note):
                 raise ValueError("Link a public trend source and document coverage, or mark missing evidence skipped.")
+            if status == "done" and key in {"subject", "format"} and "subject" in all_tasks:
+                if note not in {"verified", "unverified"} or (note == "verified" and not source):
+                    raise ValueError("Use --note verified with a public source, or --note unverified.")
+                if note == "verified" and not any(
+                        all_tasks["trend." + platform]["status"] == "done"
+                        for platform in ("tiktok", "youtube", "instagram")):
+                    raise ValueError("Verification requires social evidence beyond Roblox charts.")
             if key == "principles" and status == "done":
                 from evidence import analyze
                 validate_earnings(data, run["queue"], run["date"])
