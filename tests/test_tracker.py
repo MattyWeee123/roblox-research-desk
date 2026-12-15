@@ -28,10 +28,10 @@ def example_review(verified=False):
 
 
 def example_subject():
-    return dict(source="https://example.com/subject", playable=True,
-                topic=dict(name="Example theme", local_date=tracker.local_day(), basis="weekly_creators",
-                           creators_7d=44, creators_prev_7d=31, comparable=True),
-                clips=[dict(clip, subject="Example theme") for clip in example_review(True)["clips"]])
+    return dict(source="https://example.com/subject", playable=True, salient=True,
+                topic=dict(name="Example theme", local_date=tracker.local_day(), basis="culture"),
+                clips=[dict(clip, subject="Example theme", community=community, reviewed=True, flags=[])
+                       for clip, community in zip(example_review(True)["clips"], ("sports", "food"))])
 
 
 def fake_collect(history, callback, *, reuse):
@@ -340,6 +340,22 @@ class WorkflowTests(TestCase):
         self.assertFalse(view["report"])
         with self.assertRaisesRegex(ValueError, "closed"):
             self.mark("audit")
+
+        closed = tracker.read(self.data, self.rid)
+        rid = tracker.create(self.data)
+        self.assertNotEqual(self.rid, rid)
+        self.assertEqual(tracker.create(self.data), rid)
+        fresh = tracker.read(self.data, rid)
+        self.assertEqual(fresh["parent"], self.rid)
+        self.assertIsNone(fresh["finished"])
+        self.assertNotIn("decision", fresh)
+        self.assertEqual(tracker.read(self.data, self.rid), closed)
+        tasks = tracker.tasks(fresh)
+        for name in ("g1.note", "g50.v3", "principles", "framework"):
+            self.assertEqual(tasks[name]["status"], "done")
+        for name in ("trend.topics", "format", "subject", "proposal", "report"):
+            self.assertEqual(tasks[name]["status"], "pending")
+            self.assertFalse(tasks[name].get("receipt"))
 
     def complete(self, report=""):
         for st in self.view()["stages"][3:]:

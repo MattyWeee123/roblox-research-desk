@@ -95,7 +95,7 @@ class TopicTests(unittest.TestCase):
             return {"data": data}
         with patch("social.request", side_effect=response) as request:
             result = self.cli("--check", "night market|bazaar", "--prefer-format", "transformation", "--live")
-        self.reserve.assert_called_once_with("classified", "subject", 15)
+        self.reserve.assert_called_once_with("classified", "subject", 15, run_id=None)
         self.assertEqual(request.call_count, 3)
         self.assertEqual([c.args[1] for c in request.call_args_list], list(result["queries"].values()))
         self.assertEqual(result["tiktok"]["filter_status"], "exact")
@@ -180,7 +180,7 @@ class TopicTests(unittest.TestCase):
         doc["data"][0]["title"] = "Topic Trends for Nov 15"
         with patch("topic_trends.fetch", return_value=doc) as fetch:
             report = self.cli("--today", "--live")
-        self.reserve.assert_called_once_with("classified", "topics", 25)
+        self.reserve.assert_called_once_with("classified", "topics", 25, run_id=None)
         fetch.assert_called_once()
         self.assertEqual(urlsplit(fetch.call_args.args[1]).path, "/v1/topic-trends/today")
         self.assertIn("older_daily_list", report["flags"])
@@ -216,7 +216,7 @@ class TopicTests(unittest.TestCase):
                                  not_applied=[])}
         with patch("social.request", side_effect=response) as request:
             result = self.cli("--check-format", "night reveal|light swap", "--live")
-        self.reserve.assert_called_once_with("classified", "subject", 15)
+        self.reserve.assert_called_once_with("classified", "subject", 15, run_id=None)
         self.assertEqual(request.call_count, 3)
         for platform, call in zip(result["queries"], request.call_args_list):
             self.assertEqual(call.args[1], result["queries"][platform])

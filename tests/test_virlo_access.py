@@ -1,7 +1,6 @@
 """Credential checks use synthetic inputs and mocked system calls only."""
 from contextlib import redirect_stdout
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
 from io import StringIO
 import json
 from pathlib import Path
@@ -80,29 +79,31 @@ class AccessTests(unittest.TestCase):
             self.assertEqual(access.credential(), "override")
 
 
-class WeeklyBudgetTests(unittest.TestCase):
+class ManualRunTests(unittest.TestCase):
     def setUp(self):
         self.addCleanup(patch.stopall)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.folder = Path(tmp.name)
         patch.object(access, "LEDGER", self.folder).start()
-        self.clock = patch.object(access, "datetime").start()
-        self.clock.now.return_value = datetime(2026, 12, 15, 7, tzinfo=access.LOCAL)
+        self.run_id = "20261215-203817-d6e8"
+        self.ledger = self.folder / "manual" / (self.run_id + ".json")
         self.key = "synthetic-key-only"
         patch.object(access, "credential", return_value=self.key).start()
         self.balance = patch.object(access, "balance", return_value=dict(
-            verified=True, credits_remaining=65, auto_top_up=False)).start()
+            verified=True, credits_remaining=935, auto_top_up=False)).start()
         self.network = patch("http.client.HTTPSConnection", side_effect=AssertionError).start()
 
-    def cli(self, tool, *args, status=0):
+    def cli(self, tool, *args, status=0, standalone=False):
+        if not standalone:
+            args = ("--run-id", self.run_id, *args)
         with redirect_stdout(StringIO()) as out:
             self.assertEqual(tool.main(["--live", *args]), status)
         self.assertNotIn(self.key, out.getvalue())
         return json.loads(out.getvalue())
 
-    def test_format_first_week(self):
-        replies = [{"data":[]}] + [{"data":{"videos":[]}} for _ in range(3)]
+    def test_format_first_run(self):
+        replies = [{"data":[]}] + [{"data":{"videos":[]}} for _ in range(4)]
         with patch.object(social, "request", side_effect=replies) as search, \
              patch.object(topic_trends, "fetch", return_value={"data":[]}) as fetch:
             self.cli(social, "--formats-only")
@@ -117,17 +118,31 @@ class WeeklyBudgetTests(unittest.TestCase):
             for call in search.call_args_list[1:]:
                 self.assertEqual(call.args[1]["topics"], ["Roblox", "one cue|alternative"])
             self.cli(topic_trends, "--check", "another", status=2)
-            self.cli(social, "--platform", "tiktok", status=2)
-        self.assertEqual(json.loads((self.folder / "2026-12-14.json").read_text()),
-                         {"formats":25, "topics":25, "subject":15})
+            self.cli(social, "--platform", "tiktok")
+            self.assertEqual(search.call_count, 5)
+        self.assertEqual(json.loads(self.ledger.read_text()),
+                         {"formats":25, "topics":25, "subject":15, "social":5})
 
-    def test_legacy_spend_still_counts(self):
-        (self.folder / "2026-12-14.json").write_text('{"topics":50,"subject":15}')
-        self.cli(social, "--formats-only", status=2)
-        self.cli(topic_trends, "--check-format", "demo", status=2)
-        self.network.assert_not_called()
+    def test_old_reservations_are_untouched(self):
+        old = self.folder / "2026-12-14.json"
+        old.write_text('{"topics":50,"subject":15}')
+        with patch.object(topic_trends, "fetch", return_value={"data":[]}) as fetch:
+            self.cli(topic_trends, "--today")
+            fetch.assert_called_once()
+        self.assertEqual(old.read_text(), '{"topics":50,"subject":15}')
+        self.assertEqual(json.loads(self.ledger.read_text()), {"topics":25})
 
-    def test_required_subject_and_format_preference_stay_in_one_week(self):
+    def test_standalone_commands_use_separate_runs(self):
+        with patch.object(social, "request", return_value={"data":[]}) as search:
+            for _ in range(2):
+                self.cli(social, "--formats-only", standalone=True)
+        self.assertEqual(search.call_count, 2)
+        files = list(self.ledger.parent.glob("*.json"))
+        self.assertEqual(len(files), 2)
+        for path in files:
+            self.assertEqual(json.loads(path.read_text()), {"formats":25})
+
+    def test_required_subject_and_format_preference_share_one_run(self):
         replies = [{"data": []}] + [{"data": {"videos": []}} for _ in range(3)]
         with patch.object(social, "request", side_effect=replies) as search, \
              patch.object(topic_trends, "fetch", return_value={"data":[]}) as fetch:
@@ -141,52 +156,59 @@ class WeeklyBudgetTests(unittest.TestCase):
         for call in search.call_args_list[1:]:
             self.assertEqual(call.args[1]["topics"], ["Roblox", "subject|alias"])
             self.assertEqual(call.args[1]["looks_like"], "visual cue")
-        self.assertEqual(json.loads((self.folder / "2026-12-14.json").read_text()),
+        self.assertEqual(json.loads(self.ledger.read_text()),
                          {"formats":25, "topics":25, "subject":15})
 
-    def test_whole_week_and_repeated_stages(self):
-        with patch.object(topic_trends, "fetch", return_value={"data":[]}) as fetch, \
-             patch.object(social, "request", return_value={"data":{"videos":[]}}) as search:
-            self.cli(topic_trends)
-            self.cli(topic_trends, "--today", status=2)
-            self.cli(social, "--formats", status=2)
-            self.cli(topic_trends, "--check", "example")
-            self.cli(topic_trends, "--check", "different", status=2)
-            self.cli(social, "--platform", "tiktok", status=2)
-            self.assertEqual(fetch.call_count, 2)
-            self.assertEqual(search.call_count, 3)
-        self.assertEqual(json.loads((self.folder / "2026-12-14.json").read_text()),
-                         {"topics":50, "subject":15})
+    def test_all_batches_allowed_with_prepaid_balance(self):
+        self.assertIsNone(access.reserve(self.key, "culture", 45, run_id=self.run_id))
+        self.assertIsNone(access.reserve(self.key, "check1", 1, run_id=self.run_id))
+        self.assertIsNone(access.reserve(self.key, "check123", 1, run_id=self.run_id))
+        self.assertIsNone(access.reserve(self.key, "topics", 50, run_id=self.run_id))
+        self.assertIsNone(access.reserve(self.key, "social", 600, run_id=self.run_id))
+        self.assertIsNotNone(access.reserve(self.key, "check1", 1, run_id=self.run_id))
+        self.assertEqual(json.loads(self.ledger.read_text()),
+                         {"culture":45, "check1":1, "check123":1, "topics":50, "social":600})
+        self.assertIsNone(access.reserve(self.key, "culture", 45, run_id="new-run"))
+        self.assertIsNotNone(access.reserve(self.key, "culture", 45, run_id=self.run_id))
 
     def test_concurrent_workers(self):
+        def reserve(_):
+            return access.reserve(self.key, "culture", 45, run_id=self.run_id)
         with ThreadPoolExecutor(max_workers=8) as workers:
-            results = list(workers.map(lambda _: access.reserve(self.key, "subject", 15), range(16)))
+            results = list(workers.map(reserve, range(16)))
         self.assertEqual(results.count(None), 1)
+        self.assertEqual(json.loads(self.ledger.read_text()), {"culture":45})
 
-    def test_week_rollover_uses_eastern_local_time(self):
-        sunday = datetime(2026, 12, 21, 4, 59, tzinfo=timezone.utc)
-        self.clock.now.side_effect = lambda zone: sunday.astimezone(zone)
-        self.assertIsNone(access.reserve(self.key, "topics", 50))
-        self.assertIsNotNone(access.reserve(self.key, "topics", 50))
-        sunday = sunday.replace(hour=5)
-        self.assertIsNone(access.reserve(self.key, "topics", 50))
+    def test_id_stage_and_cost_validation(self):
+        for invalid in ("", "invalid/path", "..", "../run", "a"*97, self.key,
+                        "virlo_tkn_test", 10):
+            self.assertIsNotNone(access.reserve(self.key, "culture", 45, run_id=invalid))
+        for bad_stage in ("check0", "check-1", "check01", "other", []):
+            self.assertIsNotNone(access.reserve(self.key, bad_stage, 1, run_id=self.run_id))
+        for cost in (-1, 0, True, 1.5):
+            self.assertIsNotNone(access.reserve(self.key, "culture", cost, run_id=self.run_id))
+        self.balance.assert_not_called()
+        self.assertFalse(self.ledger.parent.exists())
 
     def test_refills_insufficient_credit_or_corrupt_ledger(self):
-        for config in ({"auto_top_up":True, "credits_remaining":65},
-                       {"auto_top_up":False, "credits_remaining":49}, {"credits_remaining":65},
-                       {"verified":False}):
+        base = dict(verified=True, credits_remaining=65, auto_top_up=False)
+        for config in (dict(base, auto_top_up=True), dict(base, credits_remaining=49),
+                       dict(base, credits_remaining=True), dict(base, verified=False),
+                       {"verified":True, "credits_remaining":65}, {"verified":False}):
             self.balance.return_value = config
             self.cli(topic_trends, status=2)
         self.assertEqual(list(self.folder.iterdir()), [])
-        self.balance.return_value = dict(verified=True, auto_top_up=False, credits_remaining=1000)
+        self.balance.return_value = base
         self.cli(social, "--pages", "40", status=2)
-        (self.folder / "2026-12-14.json").write_text('{"topics":-50}')
+        self.ledger.parent.mkdir()
+        self.ledger.write_text('{"topics":-50}')
         self.cli(topic_trends, "--check", "example", status=2)
+        self.assertEqual(self.ledger.read_text(), '{"topics":-50}')
         self.network.assert_not_called()
 
-    def test_error_cannot_reopen_budget(self):
+    def test_error_cannot_retry_stage(self):
         with patch.object(topic_trends, "fetch", side_effect=OSError) as fetch:
             self.cli(topic_trends, status=1)
             self.cli(topic_trends, status=2)
             fetch.assert_called_once()
-        self.cli(social, "--formats", status=2)
+        self.assertEqual(json.loads(self.ledger.read_text()), {"topics":50})

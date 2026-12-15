@@ -166,7 +166,7 @@ class SocialTests(unittest.TestCase):
         reply.read.return_value = json.dumps(doc).encode()
         result = self.cli("--live", "--formats-only")
         self.assertIn("pagination_incomplete_or_unknown", result["formats"]["flags"])
-        self.reserve.assert_called_once_with("fake-secret", "formats", 25)
+        self.reserve.assert_called_once_with("fake-secret", "formats", 25, run_id=None)
         self.network.assert_called_once_with("api.virlo.ai", timeout=25)
         self.network.return_value.request.assert_called_once_with(
             "GET", "/v1/content-trends",
@@ -189,8 +189,8 @@ class SocialTests(unittest.TestCase):
         self.cli("--formats-only", "--live", status=2)
         self.cli("--live", status=2)
         self.assertEqual(self.reserve.call_args_list, [
-            call("fake-secret", "bundle", 40), call("fake-secret", "formats", 25),
-            call("fake-secret", "social", 15)])
+            call("fake-secret", "bundle", 40, run_id=None), call("fake-secret", "formats", 25, run_id=None),
+            call("fake-secret", "social", 15, run_id=None)])
         self.network.assert_not_called()
 
     def test_formats_only_empty_invalid_duplicate_and_paid_flags(self):

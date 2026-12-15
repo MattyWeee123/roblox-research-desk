@@ -2,7 +2,7 @@
 
 Offline plan by default. --input reads a Virlo response, a list of date-range
 responses, or (with --check-format or --check) platform-keyed search responses.
-Only --live spends credits. Only budget reservations are written to disk.
+Only --live spends credits. Only manual run reservations are written to disk.
 
 https://dev.virlo.ai/docs/topic-trends
 https://dev.virlo.ai/docs/search
@@ -233,6 +233,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--live", action="store_true", help="Spend authorized Virlo credits")
+    parser.add_argument("--run-id", help="Reuse a manual run ID to guard against duplicate live requests")
     mode.add_argument("--input", type=Path, help="Offline API response(s)")
     task = parser.add_mutually_exclusive_group()
     task.add_argument("--today", action="store_true", help="Latest regional list only")
@@ -287,9 +288,10 @@ def main(argv=None):
         print(json.dumps({"error": "Live access requires a Virlo key in Keychain or VIRLO_API_KEY."}))
         return 2
     if args.live:
-        # Subject and manual format searches share one weekly reservation.
+        # Subject and format checks share a stage when a run ID is supplied.
         error = virlo_access.reserve(key, "subject" if searching else "topics",
-                                     5 * len(queries) if searching else 25 * len(paths))
+                                     5 * len(queries) if searching else 25 * len(paths),
+                                     run_id=args.run_id)
         if error:
             print(json.dumps({"error": error}))
             return 2

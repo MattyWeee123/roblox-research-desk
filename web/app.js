@@ -161,7 +161,11 @@ const evidenceLabels = new Map([
   ["trend.formats", "Format search"], ["format", "Format on Roblox"],
   ["subject", "Topic evidence"], ["fit", "Gameplay choice"]
 ]);
-const requiresSubject = () => run?.workflow === "viral-subject-v5";
+const requiresSubject = () => ["viral-subject-v5", "manual-culture-v6"].includes(run?.workflow);
+const cultureLabels = new Map([
+  ["trend.topics", "Cultural discovery"], ["subject", "Cultural reach"],
+  ["format", "Marketing format"], ["report", "Outcome"]
+]);
 const subjectLabels = new Map([
   ["trend.formats", "Format search"], ["format", "Format on Roblox"],
   ["subject", "Required subject"], ["report", "Outcome"]
@@ -180,7 +184,8 @@ function verdict(task) {
 function renderEvidence() {
   const group = $("evidence");
   // Use the recorded tasks and order. Earlier runs may have no format search.
-  const labels = requiresSubject() ? subjectLabels : evidenceLabels;
+  const labels = run.workflow === "manual-culture-v6" ? cultureLabels :
+    (requiresSubject() ? subjectLabels : evidenceLabels);
   const checks = jobs.filter(job => labels.has(job.task.id));
   group.hidden = !checks.length;
   group.replaceChildren(...checks.map(job => {
@@ -230,10 +235,23 @@ function subjectDetails(task) {
   if (!receipt) return info;
   if (receipt.name) info.append(element("p", "", receipt.name));
   const n = receipt.creator_count;
+  const cultural = receipt.basis === "culture";
+  if (cultural) {
+    info.append(element("p", "", join([receipt.community_count + " creator communities",
+      receipt.days + " posting days", receipt.communities.join(", ")])));
+    for (const [platform, views] of Object.entries(receipt.platform_views)) {
+      info.append(element("p", "", platform + " · " + views.toLocaleString() + " sample views"));
+    }
+    if (receipt.growth) {
+      const g = receipt.growth;
+      info.append(element("p", "", "Two seven-day samples · " + g.metric + " · " +
+        g.previous.toLocaleString() + " → " + g.current.toLocaleString()));
+    }
+  }
   const creators = Number.isInteger(n) && n >= 0
-    ? n.toLocaleString() + " independent Roblox " + (n === 1 ? "creator" : "creators")
+    ? n.toLocaleString() + (cultural ? " independent " : " independent Roblox ") + (n === 1 ? "creator" : "creators")
     : "Creator count unknown";
-  info.append(element("p", "", join([receipt.source_date, receipt.status && "Momentum · " + receipt.status, creators])));
+  info.append(element("p", "", join([receipt.source_date, receipt.status && (cultural ? "Evidence · " : "Momentum · ") + receipt.status, creators])));
   if (Array.isArray(receipt.reasons)) {
     for (const reason of receipt.reasons) info.append(element("p", "", reason));
   }
@@ -452,7 +470,7 @@ function render(data) {
   if (!run) {
     $("empty-title").textContent = selected ? "Run unavailable" : "Waiting for the first run";
     $("empty-hint").textContent = selected ? "Choose another run from the menu." :
-      "Ask Codex to do market research in this repository. Progress will appear here automatically.";
+      "Ask Codex to do market research in this repository. Refresh to see the latest run.";
     document.title = "Roblox Research Desk";
   } else {
     stages = run.stages || [];
@@ -501,7 +519,7 @@ async function refresh(manual = false) {
       $("connection").className = "online";
       $("connection").textContent = "Connected";
     }
-    $("connection").title = "Refreshed " + lastPolled + " · Checks every 2 seconds";
+    $("connection").title = "Refreshed " + lastPolled + (run && !run.finished ? " · Checks every 2 seconds" : " · Manual refresh");
   } catch (error) {
     if (activeRequest !== controller) return;
     $("connection").textContent = "Offline";
@@ -509,7 +527,7 @@ async function refresh(manual = false) {
     $("failure").hidden = false;
     $("failure").textContent = join([
       "Refresh failed (" + (controller.signal.aborted ? "timeout" : error.message) + ")",
-      run && lastPolled && "Showing data from " + lastPolled, "Retrying automatically"
+      run && lastPolled && "Showing data from " + lastPolled, "Use Refresh to reconnect"
     ]);
     if (!run) $("empty-title").textContent = "Waiting for the local server";
   } finally {
@@ -517,7 +535,7 @@ async function refresh(manual = false) {
     if (activeRequest === controller) {
       activeRequest = null;
       $("refresh-now").classList.remove("busy");
-      timer = setTimeout(refresh, 2000);
+      if (run && !run.finished) timer = setTimeout(refresh, 2000);
     }
   }
 }
@@ -550,5 +568,4 @@ $("runs").addEventListener("change", e => {
   $("empty-hint").textContent = "This view updates automatically.";
   refresh(true);
 });
-setInterval(tick, 1000);
 refresh();

@@ -18,7 +18,7 @@ VIDEO = re.compile(r"g[1-9][0-9]*\.v[1-3]")
 TERMINAL = {"done", "skipped"}
 STATES = TERMINAL | {"running", "waiting", "failed"}
 URL_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be"}
-WORKFLOW = "viral-subject-v5"
+WORKFLOW = "manual-culture-v6"
 CONCEPT_TASKS = ("apply", "fit", "proposal", "evaluation")
 
 
@@ -93,13 +93,13 @@ def create(data, label=None):
         for rid in ids(data):
             candidate = read(data, rid)
             if candidate["date"] == local_day() and candidate.get("method") == METHOD:
-                if candidate.get("workflow") == WORKFLOW:
+                if candidate.get("workflow") == WORKFLOW and not candidate["finished"]:
                     return rid
                 if previous is None and candidate.get("queue"):
                     previous = candidate
         start = datetime.now(timezone.utc)
         rid = start.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(2)
-        label = label or start.astimezone(LOCAL).strftime("Top Earning · %b %d · Subject and format")
+        label = label or start.astimezone(LOCAL).strftime("Top Earning · %b %d · Cultural trends")
         run = dict(id=rid, method=METHOD, workflow=WORKFLOW, date=local_day(), label=label, started=now(), finished=None,
                    events=[], stages=plan(), queue=None, report=False)
         event(run, None, "running", "Research run created", "Coordinator")
@@ -110,13 +110,28 @@ def create(data, label=None):
             run["queue"] = previous["queue"]
             run["stages"] = plan(run["queue"]["queue"])
             old = tasks(previous)
+            reuse = (previous.get("workflow") in (WORKFLOW, "viral-subject-v5")
+                     and bool(previous["finished"]) and all(
+                         old.get(k, {}).get("status") == "done"
+                         for k in [t["id"] for section in run["stages"][:3] for t in section["tasks"]]
+                         + ["audit", "principles", "framework"]))
+            run["parent"] = previous["id"]
             for stage in run["stages"][:3]:
                 for task in stage["tasks"]:
                     key = task["id"]
-                    if old[key]["status"] == "done" and not key.endswith(".note"):
+                    if old[key]["status"] == "done" and (reuse or not key.endswith(".note")):
                         for field in ("status", "source", "worker", "started", "updated", "finished", "note"):
                             task[field] = old[key][field]
-            event(run, None, "running", f"Reused verified same-day chart and source receipts from {previous['id']}. Recheck loops.", "Coordinator")
+            if reuse:
+                for section in run["stages"][:3]:
+                    section["title"] = "Reused · " + section["title"]
+                for key in ("audit", "principles", "framework"):
+                    new = tasks(run)[key]
+                    for field in ("status", "source", "worker", "started", "updated", "finished", "note"):
+                        new[field] = old[key][field]
+                    new["title"] = "Reused · " + new["title"]
+            detail = "Reused 150 reviews and completed loop checks." if reuse else "Recheck loops."
+            event(run, None, "running", f"Same-day chart and source receipts from {previous['id']}. {detail}", "Coordinator")
         save(data, run)
         return rid
 
@@ -235,7 +250,7 @@ def mark(data, rid, key, status, *, worker="Coordinator", note="", source=None,
         if key not in all_tasks:
             raise KeyError(f"Unknown task {key}")
         t = all_tasks[key]
-        require_subject = run.get("workflow") == WORKFLOW
+        require_subject = run.get("workflow") in (WORKFLOW, "viral-subject-v5")
         if require_subject and key in CONCEPT_TASKS:
             subject = all_tasks["subject"]
             if subject["status"] == "done" and (subject["note"] != "verified"
@@ -280,7 +295,7 @@ def mark(data, rid, key, status, *, worker="Coordinator", note="", source=None,
             if key == "subject" and status == "done" and require_subject:
                 if subject_review is None:
                     if note != "unverified":
-                        raise ValueError("Use desk.py subject with the public source and Roblox posts.")
+                        raise ValueError("Use desk.py subject with a public source and cross-community evidence.")
                 else:
                     from subject_evidence import analyze
                     results = analyze(run, subject_review)
@@ -338,7 +353,7 @@ def mark(data, rid, key, status, *, worker="Coordinator", note="", source=None,
         event(run, key, status, note or t["title"], worker)
         if require_subject and key == "subject" and status == "done" and note == "unverified":
             run["decision"] = "hold"
-            reason = "No verified viral subject. Research only this week."
+            reason = "No verified viral subject. Research only for this run."
             for skipped in CONCEPT_TASKS:
                 all_tasks[skipped].update(status="skipped", note=reason, worker=worker,
                                           updated=stamp, finished=stamp)

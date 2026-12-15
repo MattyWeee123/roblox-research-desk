@@ -1,4 +1,4 @@
-"""Build an auditable weekly research queue. No model, browser login or private data."""
+"""Build an auditable on-demand research queue. No model, browser login or private data."""
 import argparse
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone

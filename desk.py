@@ -130,7 +130,14 @@ def source_index(data, rid):
             if key == "subject" and task.get("receipt"):
                 r = task["receipt"]
                 note += (f' · {label(r["name"])} · {r["source_date"]} · {r["status"]}'
-                         f' · {r["creator_count"]} independent Roblox creators')
+                         f' · {r["creator_count"]} independent ' +
+                         ('creators' if r.get("basis") == "culture" else 'Roblox creators'))
+                if r.get("basis") == "culture":
+                    note += ' · communities ' + label(", ".join(r["communities"]))
+                    note += ' · ' + label(", ".join(f"{k} {v:,} views" for k,v in r["platform_views"].items()))
+                    if r.get("growth"):
+                        g = r["growth"]
+                        note += f' · {g["metric"]} {g["previous"]} → {g["current"]}'
                 if "views_per_hour" in r:
                     note += f' · {r["views_per_hour"]} views/hour at {r["updated_at"]}'
                 elif "creators_7d" in r:
@@ -177,7 +184,7 @@ def parser():
     commands.add_parser("queue").add_argument("run")
     commands.add_parser("sources").add_argument("run")
     for name in ("format", "subject"):
-        sub = commands.add_parser(name, help=f"Check a {name} and matching Roblox posts from JSON on stdin")
+        sub = commands.add_parser(name, help=f"Check a {name} and matching posts from JSON on stdin")
         sub.add_argument("run")
         sub.add_argument("--worker", default="Coordinator")
         sub.add_argument("--preview", action="store_true", help="Inspect the evidence without saving a receipt")

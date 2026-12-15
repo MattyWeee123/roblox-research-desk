@@ -1,4 +1,4 @@
-"""Optional Virlo discovery. Offline unless --live is explicit. Only budget reservations persist.
+"""Optional Virlo discovery. Offline unless --live is explicit. Only manual run reservations persist.
 
 Provider schemas and prices: https://dev.virlo.ai/docs/search
 and https://dev.virlo.ai/docs/content-trends
@@ -224,6 +224,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--live", action="store_true", help="Spend Virlo credits using the configured key")
+    parser.add_argument("--run-id", help="Reuse a manual run ID to guard against duplicate live requests")
     mode.add_argument("--input", type=Path, help="Offline provider response or bundle keyed by platform")
     parser.add_argument("--platform", choices=PATHS)
     parser.add_argument("--pages", type=int, default=1, help="Live pages per platform, 1 to 40")
@@ -262,7 +263,7 @@ def main(argv=None):
         return 2
     if args.live:
         stage = "formats" if args.formats_only else "bundle" if args.formats else "social"
-        error = virlo_access.reserve(key, stage, credits)
+        error = virlo_access.reserve(key, stage, credits, run_id=args.run_id)
         if error:
             print(json.dumps({"error": error}))
             return 2

@@ -1,6 +1,5 @@
 """Use a Virlo team key without putting it in project files or command arguments."""
 import argparse
-from datetime import datetime, timedelta
 import http.client
 import json
 import os
@@ -8,16 +7,20 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from uuid import uuid4
 
 import tracker
-from screen import LOCAL
 
 SERVICE = "ai.virlo.roblox-research-desk"
+# Preserve the account label for existing Keychain installations.
 ACCOUNT = "weekly-market-research"
 SECURITY = "/usr/bin/security"
 LEDGER = Path(__file__).resolve().parent / ".desk" / "virlo"
-WEEKLY_LIMIT = 65
-STAGES = {"formats", "topics", "subject", "social", "bundle"}
+STAGES = {"formats", "topics", "subject", "social", "bundle", "culture"}
+
+
+def valid_stage(stage):
+    return isinstance(stage, str) and (stage in STAGES or bool(re.fullmatch(r"check[1-9][0-9]*", stage)))
 
 
 def from_keychain():
@@ -56,35 +59,37 @@ def balance(key):
         conn.close()
 
 
-def reserve(key, stage, credits):
-    """Before a live batch, reserve its maximum cost once. Never refund ambiguous failures."""
-    if (stage not in STAGES or type(credits) is not int
-            or not 0 < credits <= WEEKLY_LIMIT):
-        return "Invalid batch or over the weekly Virlo limit."
+def reserve(key, stage, credits, *, run_id=None):
+    """Record a batch once per manual run. A standalone invocation gets its own ID."""
+    if run_id is None:
+        run_id = uuid4().hex
+    if (not isinstance(run_id, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}", run_id)
+            or "virlo_tkn_" in run_id.lower() or run_id == key
+            or not valid_stage(stage)
+            or type(credits) is not int or credits < 1):
+        return "Invalid Virlo run ID, stage or batch cost."
     try:
         account = balance(key)
+        if account.get("verified") is not True or type(account.get("credits_remaining")) is not int:
+            return "Cannot verify prepaid Virlo balance. Use free sources."
         if account.get("auto_top_up") is not False:
             return "Cannot verify automatic refills are off. Use free sources."
         if account["credits_remaining"] < credits:
             return "Insufficient prepaid Virlo credits. Use free sources."
-        with tracker.lock(LEDGER / "budget.lock"):
-            today = datetime.now(LOCAL).date()
-            week = today - timedelta(days=today.weekday())
-            path = LEDGER / f"{week}.json"
+        path = LEDGER / "manual" / f"{run_id}.json"
+        with tracker.lock(path.with_suffix(".lock")):
             used = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
             if not isinstance(used, dict) or any(
-                    k not in STAGES or type(v) is not int or v <= 0
+                    not valid_stage(k) or type(v) is not int or v <= 0
                     for k, v in used.items()):
                 raise ValueError()
             if (stage in used or ("bundle" in used and stage in {"formats", "social"})
                     or (stage == "bundle" and {"formats", "social"}.intersection(used))):
-                return "This Virlo stage is already reserved this week. No paid retries."
-            if sum(used.values()) + credits > WEEKLY_LIMIT:
-                return "Weekly Virlo limit reached. Use free sources."
+                return "This Virlo stage is already reserved for this run. No paid retries."
             used[stage] = credits
             tracker.atomic_write(path, json.dumps(used))
     except (OSError, http.client.HTTPException, ValueError, TypeError, KeyError, AttributeError):
-        return "Cannot verify Virlo balance or local budget. No paid requests sent."
+        return "Cannot verify Virlo balance or run ledger. No paid requests sent."
     return None
 
 

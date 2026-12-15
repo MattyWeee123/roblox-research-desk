@@ -39,18 +39,18 @@ def plan(queue=None):
         games.append(task(f"g{n}.note", f"{name} · Core loop",
                           "Trace action, feedback, retained change and next decision. Name a general design principle, scope and competing explanation in the working notes.", 30))
     trends = [
-        task("trend.formats", "Discover repeatable formats", "Start with Virlo Content Trends. Check the recipe, creator growth and examples. Shortlist formats a player can perform on a phone.", 140),
-        task("trend.topics", "Find rising subjects", "Check the daily topic list and public sources for fresh growth. Screen the subject independently of the format.", 100),
-        task("trend.roblox", "Roblox context", "Check Top Trending and Up-and-Coming for emerging subjects. Keep earnings ranks fixed.", 65),
-        task("trend.tiktok", "TikTok", "Look for the subject in organic Roblox videos and photo posts. Test the video format and creator baselines separately.", 120),
-        task("trend.youtube", "YouTube Shorts", "Check Roblox use of the subject and the format separately. Verify dates, independence and baselines.", 120),
-        task("trend.instagram", "Instagram Reels", "Check the subject and clip structure in Roblox posts. Compare creator baselines and exclude cross-posts.", 120)]
+        task("trend.formats", "Separate marketing formats", "Check the public format catalog. Keep reusable video structure separate from the subject.", 140),
+        task("trend.topics", "Find cultural trends", "Compare two full weeks of hashtags, broad video searches, Viral Outliers and independent search interest. No Roblox filters.", 100),
+        task("trend.roblox", "Optional Roblox context", "Compare the two growth charts separately. Existing Roblox adoption is optional.", 65),
+        task("trend.tiktok", "TikTok", "Check specific references, original posts, spoken language and creator communities.", 120),
+        task("trend.youtube", "YouTube Shorts", "Check Shorts for the same cultural reference across unrelated contexts. Flag reposted scripts.", 120),
+        task("trend.instagram", "Instagram Reels", "Verify the subject in Reels, including caption and visual context. Flag cross-posts.", 120)]
     synthesis = [
         task("audit", "Check the 50 loops", "Audit source independence. Define each transferable principle, exclusions and a falsifiable test before counting.", 80),
         task("principles", "Check transferable principles", "Two separate readings per principle across all games. Count agreements, conflicts, unknowns and genre coverage.", 300),
         task("framework", "Scope the solo progression loop", "Show one phone action, a visible change to a saved project, a tool choice and an immediate retry. Keep the change in view.", 90),
         task("format", "Verify the clip structure", "Compare creator growth and Roblox performance. Explain the hook, real player input, visible payoff and what can change.", 90),
-        task("subject", "Verify the required subject", "Require current growth and two independent Roblox creators using this subject within seven days. Otherwise withhold the game.", 90),
+        task("subject", "Check cultural reach", "Review recent posts, creator concentration, community spread and playability. Separate reach from growth.", 90),
         task("apply", "Make the subject playable", "Keep the verified subject. Map the format to the opening frame, player action and saved payoff. Apply the supported principles.", 95),
         task("fit", "Test the player's choice", "Sketch two endings. Keep the tool unless the verified promise needs routing or a tactical counter at comparable effort. Select one.", 70)]
     brief = [
@@ -61,6 +61,6 @@ def plan(queue=None):
         stage("charts", "Collect Top Earning", "Worldwide · All devices · Robux spent in the past seven days.", charts),
         stage("sample", "Validate the earnings list", "Check the data and compare against last week without reranking.", sample),
         stage("games", "Review gameplay evidence", f"Verify {count} games and review {count * 3} transcripts. Flag missing evidence.", games),
-        stage("trends", "Find viral subjects and formats", "Discover what is spreading and how creators present it. Verify Roblox adoption on three platforms.", trends),
+        stage("trends", "Find cultural trends", "Look for shared references across creator communities. Evaluate marketing formats separately.", trends),
         stage("synthesis", "Test the principles, format and subject", "Check the viral subject before applying the principles to a prototype.", synthesis),
         stage("brief", "Report the decision", "Recommend one original prototype or report why no subject qualified.", brief)]
