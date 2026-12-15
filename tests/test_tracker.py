@@ -47,6 +47,8 @@ class WorkflowTests(TestCase):
             kw.update(source="https://example.com/source", note="Synthetic platform coverage")
         if status == "done" and key in {"subject", "format"}:
             kw.setdefault("note", "unverified")
+        if status == "done" and key == "fit":
+            kw.setdefault("note", "tool")
         if key == "principles" and status == "done":
             kw["readings"] = [dict(principle="Fixture", criteria="Check", exclusions="None",
                                    alternative="Other", test="Trial", readings=[
@@ -152,12 +154,35 @@ class WorkflowTests(TestCase):
         with self.assertRaisesRegex(ValueError, "locked"):
             self.mark("trend.instagram", "running")
         with self.assertRaisesRegex(ValueError, "format"):
-            self.mark("proposal")
+            self.mark("fit")
         self.mark("format", note="unverified")
+        with self.assertRaisesRegex(ValueError, "fit"):
+            self.mark("proposal")
+        with self.assertRaisesRegex(ValueError, "verified subject"):
+            self.mark("fit", note="counter", source="https://example.com/clip")
+        self.mark("fit")
         index = desk.source_index(self.data, self.rid)
         self.assertIn("https://example.com/subject) | done | verified", index)
         self.assertIn("clip structure | done | unverified", index)
         self.assertIn("skipped | No public evidence", index)
+
+    def test_fit_requires_one_supported_decision(self):
+        with tracker.edit(self.data, self.rid) as run:
+            for task in tracker.tasks(run).values():
+                if task["id"] == "subject":
+                    break
+                task["status"] = "done"
+        for key in ("subject", "format"):
+            self.mark(key, note="verified", source="https://example.com/" + key)
+        with self.assertRaisesRegex(ValueError, "exactly one"):
+            self.mark("fit", note="tool and counter")
+        for key in ("routing", "counter"):
+            with self.assertRaisesRegex(ValueError, "public example"):
+                self.mark("fit", note=key)
+            self.mark("fit", note=key, source="https://example.com/clip")
+            self.assertEqual(tracker.tasks(self.view())["fit"]["note"], key)
+            with tracker.edit(self.data, self.rid) as run:
+                tracker.tasks(run)["fit"]["status"] = "pending"
 
     def test_charts_alone_cannot_verify_a_topic_or_format(self):
         with tracker.edit(self.data, self.rid) as run:

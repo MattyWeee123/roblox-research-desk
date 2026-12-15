@@ -18,7 +18,7 @@ VIDEO = re.compile(r"g[1-9][0-9]*\.v[1-3]")
 TERMINAL = {"done", "skipped"}
 STATES = TERMINAL | {"running", "waiting", "failed"}
 URL_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be"}
-WORKFLOW = "one-prototype-v2"
+WORKFLOW = "one-prototype-v3"
 
 
 def now():
@@ -257,6 +257,12 @@ def mark(data, rid, key, status, *, worker="Coordinator", note="", source=None,
                         all_tasks["trend." + platform]["status"] == "done"
                         for platform in ("tiktok", "youtube", "instagram")):
                     raise ValueError("Verification requires social evidence beyond Roblox charts.")
+            if key == "fit" and status == "done":
+                if note not in {"tool", "routing", "counter"}:
+                    raise ValueError("Select exactly one decision using --note tool, routing or counter.")
+                if note != "tool" and (not source or any(
+                        all_tasks[k]["note"] != "verified" for k in ("subject", "format"))):
+                    raise ValueError("An exception needs a verified subject and format plus a public example. Otherwise use tool.")
             if key == "principles" and status == "done":
                 from evidence import analyze
                 validate_earnings(data, run["queue"], run["date"])

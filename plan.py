@@ -46,10 +46,11 @@ def plan(queue=None):
     synthesis = [
         task("audit", "Check the 50 loops", "Audit source independence. Define each transferable principle, exclusions and a falsifiable test before counting.", 80),
         task("principles", "Check transferable principles", "Two separate readings per principle across all games. Count agreements, conflicts, unknowns and genre coverage.", 300),
-        task("framework", "Scope the active tycoon", "Use the fixed solo loop. Show an immediate result, a saved upgrade that changes play, a next project and optional help from a friend.", 90),
+        task("framework", "Scope the solo progression loop", "Show one phone action, a visible change to a saved project, a tool choice and an immediate retry. Keep the change in view.", 90),
         task("apply", "Apply the principles", "Map each supported principle to a decision and observable player behavior. Explain exclusions and scope limits.", 80),
         task("subject", "Check the trending subject", "Name the meme, event or challenge. Check momentum and uptake by independent Roblox creators. Report verified or unverified.", 90),
-        task("format", "Verify the clip structure", "Compare creator baselines by platform. Show how the opening and payoff match real gameplay. Flag weak evidence separately.", 90)]
+        task("format", "Verify the clip structure", "Compare creator baselines by platform. Show how the opening and payoff match real gameplay. Flag weak evidence separately.", 90),
+        task("fit", "Test the player's choice", "Sketch two endings. Keep the tool unless the verified promise needs routing or a tactical counter at comparable effort. Select one.", 70)]
     brief = [
         task("proposal", "One original game", "Give one playable loop, the first reward, the next choice, a truthful clip, purchase hypothesis, effort and risks.", 70),
         task("evaluation", "Plan the seven-day test", "Separate TikTok from Home. Check early exits, replay, returns and earnings. Label days 8–28 as pending until mature.", 50),
@@ -59,5 +60,5 @@ def plan(queue=None):
         stage("sample", "Validate the earnings list", "Check the data and compare against last week without reranking.", sample),
         stage("games", "Review gameplay evidence", f"Verify {count} games and review {count * 3} transcripts. Flag missing evidence.", games),
         stage("trends", "Collect topic and format evidence", "Check Roblox, TikTok, YouTube Shorts and Instagram Reels separately.", trends),
-        stage("synthesis", "Test the principles", "Apply the evidence to a solo-playable tycoon. Check the subject and clip structure separately.", synthesis),
+        stage("synthesis", "Test the principles", "Apply the evidence to active progression. Verify the subject and clip, then test which player decision they require.", synthesis),
         stage("brief", "Recommend one game", "One original prototype with a specific test and a clear reason to reconsider.", brief)]

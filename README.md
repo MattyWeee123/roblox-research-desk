@@ -29,7 +29,7 @@ The desk refreshes every two seconds. Expand a stage to see task IDs, descriptio
 | Validate the earnings list | 3 | Verify 50 distinct games, compare against last week and preserve rank order |
 | Review gameplay evidence | 250 | One identity check, three video slots and one short note per game |
 | Collect topic and format evidence | 4 | Roblox context, TikTok, YouTube Shorts and Instagram Reels |
-| Test the principles | 6 | Audit, independent readings, fixed framework, application, subject and clip structure |
+| Test the principles | 7 | Audit, independent readings, framework, application, subject, clip structure and player choice |
 | Recommend one game | 3 | One prototype, one test plan and a dated brief |
 
 Percentages count completed checkpoints equally. A skipped source leaves the study **partial** and progress below 100%. Track both games with three reviews out of 50 and individual transcripts out of 150. Each review needs a distinct video, a timestamped YouTube link and a note recording the creator and upload date or age. Work between checkpoints is visible through agent updates. A warning appears after five minutes without a running update.
@@ -46,7 +46,7 @@ For optional questions about presentation, use `python3 screen.py --context tren
 
 ## How the recommendation is made
 
-Read [the decision procedure](METHOD.md). Reviewers first extract player decisions and falsifiable principles. The lead fixes criteria before two independent readings of each rank. `python3 desk.py principles RUN --worker NAME` takes JSON on stdin, counts each game once per principle and exposes unknowns and disputes. Use `--preview` for a read-only comparison. The checker has no language model and cannot infer meaning from a timestamp. The lead applies supported principles to a fixed, solo-playable active tycoon. Each action changes a saved plot. The player chooses a functional upgrade and can tackle the next project alone or with a friend. Player data guides changes within the game. The workflow never scores genres or switches frameworks.
+Read [the decision procedure](METHOD.md). Reviewers first extract player decisions and falsifiable principles. The lead fixes criteria before two independent readings of each rank. `python3 desk.py principles RUN --worker NAME` takes JSON on stdin, counts each game once per principle and exposes unknowns and disputes. Use `--preview` for a read-only comparison. The checker has no language model and cannot infer meaning from a timestamp. The lead applies supported principles to a solo active incremental simulator. An action changes a saved project in view. The player picks a tool and sees its effect on the next attempt. The [decision check](METHOD.md#choose-one-decision) keeps one game. Only a verified subject and clip requiring production routing or a tactical counter can replace that choice at comparable cost. No automatic learning or genre score.
 
 `python3 public_feed.py` reads a free, unfiltered vendor sample. It supplies leads only. Preview broad Virlo topics with `python3 topic_trends.py`, then check a named topic against Roblox clips with `python3 topic_trends.py --check "subject"`. Verify adoption separately from the clip structure. The optional `python3 social.py --formats` previews format queries. `--input FILE` processes provider exports offline. Only an explicitly authorized `--live` call with VIRLO_API_KEY can spend credits. Report platform gaps separately. Content research across three platforms leaves distribution organic on TikTok only.
 
