@@ -1,4 +1,4 @@
-"""Read topic context or look for a specific video format in Roblox clips.
+"""Discover trending subjects or check a named subject or format in Roblox posts.
 
 Offline plan by default. --input reads a Virlo response, a list of date-range
 responses, or (with --check-format or --check) platform-keyed search responses.
@@ -14,7 +14,7 @@ import json
 import re
 import virlo_access
 from pathlib import Path
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 from zoneinfo import ZoneInfo
 
 import social
@@ -149,12 +149,81 @@ def filter_status(body, data):
     return "unverifiable"
 
 
-def check(platform, now, doc, format_query=None):
+def slideshow_leads(platform, now, data):
+    """Return photo leads separately. Video filters and growth scores don't cover them."""
+    section = data.get("slideshows")
+    out = dict(status="discovery_only", items=[], flags=[])
+    if section is None:
+        out["flags"].append("slideshow_unavailable" if "slideshows" in data else "missing_slideshow_data")
+        return out
+    if not isinstance(section, dict) or not isinstance(section.get("items"), list):
+        raise ValueError("Expected slideshow items")
+    total, rejected = section.get("total"), section.get("not_applied")
+    out["sort_used"] = section.get("sort_used")
+    if out["sort_used"] != "rising":
+        out["flags"].append("no_rising_sort")
+    if isinstance(rejected, list) and all(isinstance(s, str) for s in rejected):
+        out["not_applied"] = rejected
+        if rejected:
+            out["flags"].append("unapplied_filters")
+    else:
+        out["flags"].append("missing_filter_receipt")
+    if type(total) is int and total >= len(section["items"]):
+        out["total"] = total
+        if total > len(section["items"]):
+            out["flags"].append("more_results_available")
+    else:
+        out["flags"].append("unknown_total")
+    if not section["items"]:
+        out["flags"].append("no_results")
+    pattern = {"tiktok": r"/@([\w.-]+)/photo/(\d+)", "instagram": r"/p/([\w-]+)"}[platform]
+    seen = set()
+    for item in section["items"]:
+        link = urlsplit(str(item.get("url") or ""))
+        path = link.path.rstrip("/")
+        match = re.fullmatch(pattern, path)
+        if (link.scheme != "https" or link.netloc not in (platform + ".com", "www." + platform + ".com")
+                or not match or item.get("platform") != platform):
+            out["flags"].append("unverified_slideshow_url_or_platform")
+            continue
+        ident = path.rsplit("/", 1)[-1]
+        if ident in seen:
+            out["flags"].append("duplicate_removed")
+            continue
+        seen.add(ident)
+        flags = []
+        stamp = social.parsed_time(item.get("publish_date"))
+        if stamp is None:
+            flags.append("unknown_exact_time")
+        elif not now - social.WEEK <= stamp <= now:
+            flags.append("outside_week")
+        creator = (item.get("author") or {}).get("username")
+        if not isinstance(creator, str) or not creator.strip().lstrip("@"):
+            flags.append("unknown_creator")
+            creator = None
+        elif platform == "tiktok" and creator.strip().lstrip("@").casefold() != match[1].casefold():
+            flags.append("creator_mismatch")
+        if item.get("is_paid") is True or item.get("paid_signals") or item.get("is_eligible_for_commission"):
+            flags.append("paid_or_suspected")
+        elif item.get("is_paid") is not False:
+            flags.append("unknown_paid_status")
+        out["items"].append(dict(url=f"https://www.{platform}.com{path}", creator=creator,
+                                 publish_date=item.get("publish_date"), region=item.get("region"),
+                                 views=item.get("views"), is_paid=item.get("is_paid"), flags=flags))
+    return out
+
+
+def check(platform, now, doc, query=None, *, subject=False):
     result = social.search(platform, now, 1, None, doc)
-    if format_query:
-        result["filter_status"] = filter_status(format_query, doc["data"])
+    if query:
+        result["filter_status"] = filter_status(query, doc["data"])
         if result["filter_status"] != "exact":
-            result["flags"].append("format_filter_not_confirmed")
+            result["flags"].append("subject_filter_not_confirmed" if subject else "format_filter_not_confirmed")
+        if "slideshow" in query.get("content_types", []):
+            result["slideshows"] = slideshow_leads(platform, now, doc["data"])
+            if not result["videos"] and result["slideshows"]["items"]:
+                result["flags"].remove("no_results")
+                result["flags"].append("no_video_results")
     for clip, raw in zip(result["videos"], doc["data"]["videos"]):
         clip["primary_topic"] = (raw.get("intelligence") or {}).get("primary_topic")
     return result
@@ -169,26 +238,39 @@ def main(argv=None):
     task.add_argument("--today", action="store_true", help="Latest regional list only")
     task.add_argument("--check-format", type=str.strip, metavar="CUE",
                       help="Check Roblox AND one format. Quote alternate phrases as 'cue|alias'.")
-    task.add_argument("--check", type=str.strip, help="Check Roblox AND a named subject across three platforms")
+    task.add_argument("--check", type=str.strip, metavar="SUBJECT",
+                      help="Check Roblox AND one subject. Quote alternate phrases as 'subject|alias'.")
+    parser.add_argument("--prefer-format", type=str.strip, metavar="CUE",
+                        help="With --check, prefer a visual format without requiring it.")
     parser.add_argument("--region", choices=ZONES, default="global", help="Regional topic list")
     args = parser.parse_args(argv)
+    if args.prefer_format is not None and (args.check is None or not args.prefer_format
+            or len(args.prefer_format) > 300 or re.search(r"\bonly\b", args.prefer_format, re.I)):
+        parser.error("--prefer-format needs --check and a visual cue of 1–300 characters without 'only'")
     now = datetime.now(timezone.utc)
     result = dict(mode="live" if args.live else "export" if args.input else "plan",
                   as_of=now.isoformat(), status="discovery_only")
     searching = args.check_format is not None or args.check is not None
     if searching:
-        term = args.check
+        value = args.check if args.check is not None else args.check_format
+        cues = [cue.strip() for cue in value.split("|")]
+        if args.region != "global" or any(not cue or cue.casefold() == "roblox" for cue in cues):
+            parser.error("Use a distinct subject or format cue and the global library")
+        term = "|".join(cues)
+        queries = {p: dict(social.query(p, now), topics=["Roblox", term]) for p in social.PATHS}
         if args.check_format is not None:
-            cues = [cue.strip() for cue in args.check_format.split("|")]
-            if args.region != "global" or any(not cue or cue.casefold() == "roblox" for cue in cues):
-                parser.error("--check-format needs a distinct format cue and uses the global library")
-            term = "|".join(cues)
             result.update(format_cue=term, filter_note=(
                 "Widened or unverifiable results are general leads only. An exact filter still "
                 "requires manual checks of the format, organic Roblox use and creator baselines."))
-        elif not args.check or args.region != "global":
-            parser.error("--check needs a named subject and uses the global library")
-        queries = {p: dict(social.query(p, now), topics=["Roblox", term]) for p in social.PATHS}
+        else:
+            result.update(subject=term, filter_note=(
+                "Filter status applies to video subject searches only. A format preference does "
+                "not establish a match. Review slideshow leads separately. They lack rising scores."))
+            for platform, body in queries.items():
+                if platform in ("tiktok", "instagram"):
+                    body["content_types"].append("slideshow")
+                if args.prefer_format:
+                    body["looks_like"] = args.prefer_format
         result.update(queries=queries, live_estimate_usd=.15,
                       note="One page per platform. Check applied filters, age and actual relevance. "
                            "An offline response does not establish which query was sent.")
@@ -197,11 +279,15 @@ def main(argv=None):
         result.update(region=args.region, local_dates=dates, queries=paths,
                       live_estimate_usd=.25 * len(paths))
     key = virlo_access.credential() if args.live else ""
+    if any("virlo_tkn_" in cue.lower() or (key and key in cue)
+           for cue in (args.check or "", args.check_format or "", args.prefer_format or "")):
+        print(json.dumps({"error": "Suppressed possible credentials."}))
+        return 2
     if args.live and not key:
         print(json.dumps({"error": "Live access requires a Virlo key in Keychain or VIRLO_API_KEY."}))
         return 2
     if args.live:
-        # Format and legacy subject searches share one weekly reservation.
+        # Subject and manual format searches share one weekly reservation.
         error = virlo_access.reserve(key, "subject" if searching else "topics",
                                      5 * len(queries) if searching else 25 * len(paths))
         if error:
@@ -213,13 +299,13 @@ def main(argv=None):
             if searching:
                 incomplete = False
                 for platform, body in queries.items():
-                    missing = {"filter_status": "unverifiable"} if args.check_format else {}
+                    missing = {"filter_status": "unverifiable"}
                     if incomplete and args.live:
                         result[platform] = dict(missing, flags=["not_requested_after_error"])
                         continue
                     try:
                         doc = social.request(key, body) if args.live else raw[platform]
-                        result[platform] = check(platform, now, doc, body if args.check_format else None)
+                        result[platform] = check(platform, now, doc, body, subject=args.check is not None)
                     except social.ERRORS:
                         incomplete = True
                         result[platform] = dict(missing, flags=["missing_or_failed_response"])
@@ -233,7 +319,7 @@ def main(argv=None):
             print(json.dumps({"error": "Response failed or invalid. No retries. Check coverage and billing."}))
             return 1
     output = json.dumps(result, ensure_ascii=False)
-    if "virlo_tkn_" in output or (key and key in output):
+    if "virlo_tkn_" in output.lower() or (key and key in output):
         print(json.dumps({"error": "Suppressed possible credentials."}))
         return 2
     print(output)

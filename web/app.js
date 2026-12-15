@@ -58,11 +58,11 @@ function statusMark(item, number) {
   return mark;
 }
 
-function sourceLink(url) {
+function sourceLink(url, label = "Source") {
   try {
     const parsed = new URL(url);
-    if (!["https:", "http:"].includes(parsed.protocol)) return;
-    const link = element("a", "", "Source");
+    if (!["https:", "http:"].includes(parsed.protocol) || parsed.username || parsed.password) return;
+    const link = element("a", "", label);
     link.href = parsed.href;
     link.title = parsed.href;
     link.target = "_blank";
@@ -161,6 +161,11 @@ const evidenceLabels = new Map([
   ["trend.formats", "Format search"], ["format", "Format on Roblox"],
   ["subject", "Topic evidence"], ["fit", "Gameplay choice"]
 ]);
+const requiresSubject = () => run?.workflow === "viral-subject-v5";
+const subjectLabels = new Map([
+  ["trend.formats", "Format search"], ["format", "Format on Roblox"],
+  ["subject", "Required subject"], ["report", "Outcome"]
+]);
 const choices = new Map([["tool", "Tools"], ["routing", "Routing"], ["counter", "Counter"]]);
 
 function verdict(task) {
@@ -175,16 +180,26 @@ function verdict(task) {
 function renderEvidence() {
   const group = $("evidence");
   // Use the recorded tasks and order. Earlier runs may have no format search.
-  const checks = jobs.filter(job => evidenceLabels.has(job.task.id));
+  const labels = requiresSubject() ? subjectLabels : evidenceLabels;
+  const checks = jobs.filter(job => labels.has(job.task.id));
   group.hidden = !checks.length;
   group.replaceChildren(...checks.map(job => {
     const {task} = job;
-    const result = verdict(task);
-    const tone = result === "Unverified" ? "partial" : stateOf(task);
+    let result = verdict(task);
+    let tone = result === "Unverified" ? "partial" : stateOf(task);
+    if (requiresSubject() && task.id === "subject" && result === "Unverified") result = "Held";
+    if (task.id === "report") {
+      if (run.decision === "hold") {
+        result = "No recommendation";
+        tone = "partial";
+      } else if (task.status === "done") {
+        result = "Brief ready";
+      }
+    }
     const link = button(null, "evidence-link", () => jumpTo(job));
     link.id = "evidence-" + job.key;
     link.title = "Show task · " + task.title;
-    link.append(element("span", "", evidenceLabels.get(task.id)),
+    link.append(element("span", "", labels.get(task.id)),
       element("span", "state " + tone, result || statuses.get(stateOf(task))));
     return link;
   }));
@@ -203,6 +218,33 @@ function formatDetails(receipt) {
       (receipt.compared === 1 ? " clip" : " clips") + " above creator baseline"
     : "No comparable clips";
   info.append(element("p", "", join([matched, lift])));
+  return info;
+}
+
+function subjectDetails(task) {
+  const info = element("div", "format-details");
+  const receipt = task.receipt;
+  if (task.note !== "verified") {
+    info.append(element("strong", "", "No recommendation until a subject is verified."));
+  }
+  if (!receipt) return info;
+  if (receipt.name) info.append(element("p", "", receipt.name));
+  const n = receipt.creator_count;
+  const creators = Number.isInteger(n) && n >= 0
+    ? n.toLocaleString() + " independent Roblox " + (n === 1 ? "creator" : "creators")
+    : "Creator count unknown";
+  info.append(element("p", "", join([receipt.source_date, receipt.status && "Momentum · " + receipt.status, creators])));
+  if (Array.isArray(receipt.reasons)) {
+    for (const reason of receipt.reasons) info.append(element("p", "", reason));
+  }
+  if (Array.isArray(receipt.links)) {
+    const links = element("div", "info");
+    for (const [i, url] of receipt.links.entries()) {
+      const link = sourceLink(url, "Example " + (i + 1));
+      if (link) links.append(link);
+    }
+    if (links.childElementCount) info.append(links);
+  }
   return info;
 }
 
@@ -246,6 +288,7 @@ function renderTask(job) {
   if (task.description) body.append(element("p", "desc", task.description));
   if (!result && task.note && task.note !== task.error) body.append(element("p", "note", task.note));
   if (task.id === "format" && task.receipt) body.append(formatDetails(task.receipt));
+  if (requiresSubject() && task.id === "subject" && task.status === "done") body.append(subjectDetails(task));
   for (const [key, label] of [["error", "Error"], ["recovery", "Recovery"]]) {
     if (!task[key]) continue;
     const details = element("p", key);

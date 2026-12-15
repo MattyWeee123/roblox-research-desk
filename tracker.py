@@ -18,7 +18,8 @@ VIDEO = re.compile(r"g[1-9][0-9]*\.v[1-3]")
 TERMINAL = {"done", "skipped"}
 STATES = TERMINAL | {"running", "waiting", "failed"}
 URL_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be"}
-WORKFLOW = "format-first-v4"
+WORKFLOW = "viral-subject-v5"
+CONCEPT_TASKS = ("apply", "fit", "proposal", "evaluation")
 
 
 def now():
@@ -98,7 +99,7 @@ def create(data, label=None):
                     previous = candidate
         start = datetime.now(timezone.utc)
         rid = start.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(2)
-        label = label or start.astimezone(LOCAL).strftime("Top Earning · %b %d · Format first")
+        label = label or start.astimezone(LOCAL).strftime("Top Earning · %b %d · Subject and format")
         run = dict(id=rid, method=METHOD, workflow=WORKFLOW, date=local_day(), label=label, started=now(), finished=None,
                    events=[], stages=plan(), queue=None, report=False)
         event(run, None, "running", "Research run created", "Coordinator")
@@ -214,7 +215,7 @@ def validate_review_tasks(run):
 
 def mark(data, rid, key, status, *, worker="Coordinator", note="", source=None,
          recovery="", machine=False, selection=None, report=None, takeover=False, readings=None,
-         format_review=None):
+         format_review=None, subject_review=None):
     if status not in STATES:
         raise ValueError("Unknown task status")
     note, worker, recovery = note.strip(), worker.strip(), recovery.strip()
@@ -234,6 +235,12 @@ def mark(data, rid, key, status, *, worker="Coordinator", note="", source=None,
         if key not in all_tasks:
             raise KeyError(f"Unknown task {key}")
         t = all_tasks[key]
+        require_subject = run.get("workflow") == WORKFLOW
+        if require_subject and key in CONCEPT_TASKS:
+            subject = all_tasks["subject"]
+            if subject["status"] == "done" and (subject["note"] != "verified"
+                    or not subject.get("receipt") or run.get("decision") == "hold"):
+                raise ValueError("No verified viral subject. Finish the evidence report without a game.")
         if not machine:
             if not run["queue"] or key.startswith("chart.") or key in {"validate", "compare", "shortlist"}:
                 raise ValueError("Use the chart collector for this step.")
@@ -268,6 +275,15 @@ def mark(data, rid, key, status, *, worker="Coordinator", note="", source=None,
                 else:
                     from format_evidence import analyze
                     results = analyze(run, format_review)
+                    note, source = results["status"], results["source"]
+                    t["receipt"] = results["receipt"]
+            if key == "subject" and status == "done" and require_subject:
+                if subject_review is None:
+                    if note != "unverified":
+                        raise ValueError("Use desk.py subject with the public source and Roblox posts.")
+                else:
+                    from subject_evidence import analyze
+                    results = analyze(run, subject_review)
                     note, source = results["status"], results["source"]
                     t["receipt"] = results["receipt"]
             if status == "done" and key in {"subject", "format"} and "subject" in all_tasks:
@@ -320,6 +336,13 @@ def mark(data, rid, key, status, *, worker="Coordinator", note="", source=None,
                 run["report"] = True
             run["finished"] = stamp
         event(run, key, status, note or t["title"], worker)
+        if require_subject and key == "subject" and status == "done" and note == "unverified":
+            run["decision"] = "hold"
+            reason = "No verified viral subject. Research only this week."
+            for skipped in CONCEPT_TASKS:
+                all_tasks[skipped].update(status="skipped", note=reason, worker=worker,
+                                          updated=stamp, finished=stamp)
+                event(run, skipped, "skipped", reason, worker)
     return results
 
 

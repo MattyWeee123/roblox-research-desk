@@ -127,6 +127,23 @@ class WeeklyBudgetTests(unittest.TestCase):
         self.cli(topic_trends, "--check-format", "demo", status=2)
         self.network.assert_not_called()
 
+    def test_required_subject_and_format_preference_stay_in_one_week(self):
+        replies = [{"data": []}] + [{"data": {"videos": []}} for _ in range(3)]
+        with patch.object(social, "request", side_effect=replies) as search, \
+             patch.object(topic_trends, "fetch", return_value={"data":[]}) as fetch:
+            self.cli(social, "--formats-only")
+            self.cli(topic_trends, "--today")
+            self.cli(topic_trends, "--check", "subject|alias", "--prefer-format", "visual cue")
+            self.cli(topic_trends, "--check-format", "visual cue", status=2)
+            self.cli(topic_trends, "--check", "second idea", status=2)
+        self.assertEqual(fetch.call_count, 1)
+        self.assertEqual(search.call_count, 4)
+        for call in search.call_args_list[1:]:
+            self.assertEqual(call.args[1]["topics"], ["Roblox", "subject|alias"])
+            self.assertEqual(call.args[1]["looks_like"], "visual cue")
+        self.assertEqual(json.loads((self.folder / "2026-12-14.json").read_text()),
+                         {"formats":25, "topics":25, "subject":15})
+
     def test_whole_week_and_repeated_stages(self):
         with patch.object(topic_trends, "fetch", return_value={"data":[]}) as fetch, \
              patch.object(social, "request", return_value={"data":{"videos":[]}}) as search:

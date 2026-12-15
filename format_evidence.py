@@ -15,10 +15,14 @@ def _text(row, field):
     return value.strip()
 
 
-def _link(row):
+def _link(row, *, allow_photos=False):
     url = urlsplit(_text(row, "url"))
     path = url.path.rstrip("/")
     for platform, pattern in PATHS.items():
+        if allow_photos and platform == "tiktok":
+            pattern = r"/@[\w.-]+/(?:video|photo)/\d+"
+        if allow_photos and platform == "instagram":
+            pattern = r"/(?:reels?|p)/[\w-]+"
         if (url.scheme == "https" and url.netloc in (f"{platform}.com", f"www.{platform}.com")
                 and re.fullmatch(pattern, path)):
             return platform, path.split("/")[-1], f"https://www.{platform}.com{path}"

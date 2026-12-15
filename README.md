@@ -1,6 +1,6 @@
 # Roblox Research Desk
 
-Ask Codex to **do market research** in this repository. The [operator instructions](AGENTS.md) guide one weekly study from all 50 games in the worldwide Top Earning list to one original game recommendation. A read-only local dashboard shows each worker, source review, blocker and estimated time remaining.
+Ask Codex to **do market research** in this repository. The [operator instructions](AGENTS.md) guide one weekly study from all 50 games in the worldwide Top Earning list to one original game recommendation or an explicit decision to hold. A read-only local dashboard shows each worker, source review, blocker and estimated time remaining.
 
 ## Open the desk
 
@@ -28,9 +28,9 @@ The desk refreshes every two seconds. Expand a stage to see task IDs, descriptio
 | Collect Top Earning | 1 | Worldwide, all ages and devices, ranks 1–50 |
 | Validate the earnings list | 3 | Verify 50 distinct games, compare against last week and preserve rank order |
 | Review gameplay evidence | 250 | One identity check, three video slots and one short note per game |
-| Find viral formats | 6 | Format discovery, optional topics, Roblox charts, TikTok, YouTube Shorts and Instagram Reels |
-| Test the principles | 7 | Audit, independent readings, framework, format verification, optional topic, gameplay application and player choice |
-| Recommend one game | 3 | One prototype, one test plan and a dated brief |
+| Find subjects and formats | 6 | Format discovery, rising topics, Roblox charts, TikTok, YouTube Shorts and Instagram Reels |
+| Test the principles | 7 | Audit, independent readings, framework, format verification, required subject, gameplay application and player choice |
+| Report the decision | 3 | One prototype and test when supported, otherwise an evidence report |
 
 Percentages count completed checkpoints equally. A skipped source leaves the study **partial** and progress below 100%. Track both games with three reviews out of 50 and individual transcripts out of 150. Each review needs a distinct video, a timestamped YouTube link and a note recording the creator and upload date or age. Work between checkpoints is visible through agent updates. A warning appears after five minutes without a running update.
 
@@ -42,21 +42,25 @@ The collector takes ranks 1–50 directly from [Top Earning](https://www.roblox.
 
 [screen.py](screen.py) rejects incorrect filters, incomplete data, promoted rows and duplicate universe IDs. It compares only a compatible snapshot from exactly seven days earlier using Eastern dates. A missing week means a baseline. A new top-50 entry can be an older game. The desk checks the queue against the original chart when it is created, resumed and closed. Prior studies using a different method stay separate.
 
-For optional questions about presentation, use `python3 screen.py --context trending` or `--context new`. A `--context popular` reading can help with audience context. Establish longevity only from repeated dated observations. These lookups leave the earnings queue untouched.
+To check subjects against the secondary charts, use `python3 screen.py --context trending` or `--context new`. A `--context popular` reading can help with audience context. Establish longevity only from repeated dated observations. These lookups leave the earnings queue untouched.
 
 ## How the recommendation is made
 
 Read [the decision procedure](METHOD.md). Reviewers first extract player decisions and falsifiable principles. The lead fixes criteria before two independent readings of each rank. `python3 desk.py principles RUN --worker NAME` takes JSON on stdin, counts each game once per principle and exposes unknowns and disputes. Use `--preview` for a read-only comparison. The checker has no language model and cannot infer meaning from a timestamp. The lead applies supported principles to a solo active incremental simulator. An action changes a saved project in view. The player picks a tool and sees its effect on the next attempt. The [decision check](METHOD.md#choose-one-decision) keeps one game. Only a verified subject and clip requiring production routing or a tactical counter can replace that choice at comparable cost. No automatic learning or genre score.
 
-The lead finds a repeatable clip **before finalizing the game**. Preview the weekly requests offline below. Only explicitly authorized live calls may spend credits. Load provider exports with `--input FILE` for offline analysis.
+The lead finds a repeatable clip and a rising subject **before finalizing the game**. Preview the weekly requests offline below. Only explicitly authorized live calls may spend credits. Load provider exports with `--input FILE` for offline analysis.
 
 ```sh
 python3 social.py --formats-only                       # Content Trends, 25 credits live
-python3 topic_trends.py --today                        # Optional daily topic, 25 credits live
-python3 topic_trends.py --check-format 'cue|alias'     # One format across three platforms, up to 15
+python3 topic_trends.py --today                        # Required topic research, 25 credits live
+python3 topic_trends.py --check 'subject|alias' --prefer-format 'visual cue'  # Three platforms, up to 15
 ```
 
-Use the [free catalog](https://virlo.ai/trends) alongside these calls. Compare what repeats across creators, what can be changed, and what a player can reproduce. [Check the format](METHOD.md#check-the-format) using `python3 desk.py format RUN --worker NAME` with evidence on stdin. It compares creator growth and organic Roblox clips to each creator's usual results. The dashboard distinguishes a completed search from verified Roblox performance. A fitting format can guide an explicitly provisional clip even if no topical theme qualifies. Distribution stays organic on TikTok only.
+Use the free [format catalog](https://virlo.ai/trends) and [topic lists](https://virlo.ai/trending) too. The three platform searches require Roblox and the subject, with an optional visual preference. Check whether Virlo widened any filters. Review photo posts separately. A preferred format or a high view count cannot establish a match.
+
+- [Verify the format](METHOD.md#check-the-format) using `python3 desk.py format RUN --worker NAME`. Compare creator participation and eligible clips against the same creator’s usual performance.
+- [Verify the subject](METHOD.md#verify-the-required-subject) using `python3 desk.py subject RUN --worker NAME`. Require current growth and two independent organic Roblox creators posting about that exact subject within seven days. Both commands read JSON on stdin and accept `--preview`.
+- **No verified subject means no recommendation.** Finish the report even when the four design and evaluation tasks are skipped. The dashboard shows the evidence, hold and partial progress separately. A verified subject lets the lead apply the fixed framework. Label format performance separately. Distribution stays organic on TikTok only.
 
 ## Connect Virlo
 

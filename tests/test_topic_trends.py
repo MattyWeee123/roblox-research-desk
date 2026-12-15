@@ -54,7 +54,112 @@ class TopicTests(unittest.TestCase):
         for platform, body in result["queries"].items():
             self.assertEqual(body["platforms"], [platform])
             self.assertEqual(body["topics"], ["Roblox", "example"])
+            self.assertNotIn("looks_like", body)
         self.network.assert_not_called()
+
+    def test_subject_plan_prefers_without_requiring_a_format(self):
+        plan = self.cli("--check", "night market | bazaar", "--prefer-format", "before and after")
+        self.assertEqual(plan["subject"], "night market|bazaar")
+        self.assertEqual(plan["live_estimate_usd"], .15)
+        for platform, body in plan["queries"].items():
+            self.assertEqual(body["topics"], ["Roblox", "night market|bazaar"])
+            self.assertEqual(body["looks_like"], "before and after")
+            self.assertEqual(body["content_types"],
+                             ["video"] if platform == "youtube" else ["video", "slideshow"])
+        for args in (["--check", "x|"], ["--check", "roBloX|market"],
+                     ["--check", "market", "--prefer-format", " "],
+                     ["--check", "market", "--prefer-format", "UGC ONLY"],
+                     ["--check", "market", "--prefer-format", "x"*301],
+                     ["--check-format", "cue", "--prefer-format", "animation"],
+                     ["--today", "--prefer-format", "animation"]):
+            with redirect_stderr(StringIO()), self.assertRaises(SystemExit):
+                topics.main(["--live", *args])
+        self.reserve.assert_not_called()
+        self.network.assert_not_called()
+
+    def test_subject_mixed_page_budget_and_filter_receipts(self):
+        def response(key, body):
+            platform = body["platforms"][0]
+            applied = [platform, "from 2026-11-08", "prefer: transformation", "about: Roblox"]
+            data = dict(videos=[], thin=True, has_more=False, applied=applied, not_applied=[])
+            if platform == "tiktok":
+                applied[-1] += " + night market/bazaar"
+                data["videos"] = [VIDEO]
+                photo = dict(VIDEO, url="https://www.tiktok.com/@test/photo/987?ref=discard",
+                             images=[dict(image_url="PRIVATE-IMAGE-URL")], region="US")
+                data["slideshows"] = dict(items=[photo, photo], total=44,
+                                          sort_used="most_views", not_applied=["sort: rising"])
+            elif platform == "instagram":
+                data["not_applied"] = ["about: night market/bazaar (widened)"]
+                data["slideshows"] = None
+            return {"data": data}
+        with patch("social.request", side_effect=response) as request:
+            result = self.cli("--check", "night market|bazaar", "--prefer-format", "transformation", "--live")
+        self.reserve.assert_called_once_with("classified", "subject", 15)
+        self.assertEqual(request.call_count, 3)
+        self.assertEqual([c.args[1] for c in request.call_args_list], list(result["queries"].values()))
+        self.assertEqual(result["tiktok"]["filter_status"], "exact")
+        self.assertEqual(len(result["tiktok"]["videos"]), 1)
+        photos = result["tiktok"]["slideshows"]
+        self.assertEqual(photos["status"], "discovery_only")
+        self.assertEqual(photos["not_applied"], ["sort: rising"])
+        self.assertEqual(photos["total"], 44)
+        self.assertIn("more_results_available", photos["flags"])
+        self.assertIn("duplicate_removed", photos["flags"])
+        self.assertIn("no_rising_sort", photos["flags"])
+        self.assertNotIn("PRIVATE-IMAGE-URL", str(result))
+        photo, = photos["items"]
+        self.assertEqual(photo["url"], "https://www.tiktok.com/@test/photo/987")
+        self.assertEqual(photo["creator"], "test")
+        self.assertEqual(photo["region"], "US")
+        self.assertEqual(result["instagram"]["filter_status"], "widened")
+        self.assertIn("subject_filter_not_confirmed", result["instagram"]["flags"])
+        self.assertIn("slideshow_unavailable", result["instagram"]["slideshows"]["flags"])
+        self.assertEqual(result["youtube"]["filter_status"], "unverifiable")
+        self.assertNotIn("slideshows", result["youtube"])
+
+    def test_slideshow_limits_and_offline_gaps(self):
+        photo = dict(VIDEO, platform="instagram", url="https://instagram.com/p/a_B-c/",
+                     is_paid=True, publish_date="2026-10-08T08:15:00Z")
+        slides = {"items": [photo, dict(photo, platform="tiktok"),
+                            dict(photo, url="https://other.invalid/p/b")]}
+        data = dict(videos=[], applied=["instagram", "from 2026-11-08", "about: Roblox + market"],
+                    thin=True, has_more=False, slideshows=slides)
+        bundle = dict(instagram={"data":data}, tiktok={"data":dict(videos=[])})
+        with patch("topic_trends.Path.read_text", return_value=json.dumps(bundle)):
+            result = self.cli("--check", "market", "--input", "fixture", status=1)
+        self.assertEqual(result["instagram"]["filter_status"], "unverifiable")
+        self.assertIn("no_video_results", result["instagram"]["flags"])
+        self.assertNotIn("no_results", result["instagram"]["flags"])
+        out = result["instagram"]["slideshows"]
+        self.assertIn("unverified_slideshow_url_or_platform", out["flags"])
+        self.assertIn("missing_filter_receipt", out["flags"])
+        self.assertIn("unknown_total", out["flags"])
+        lead, = out["items"]
+        self.assertEqual(lead["url"], "https://www.instagram.com/p/a_B-c")
+        self.assertIn("outside_week", lead["flags"])
+        self.assertIn("paid_or_suspected", lead["flags"])
+        self.assertIn("missing_slideshow_data", result["tiktok"]["slideshows"]["flags"])
+        self.assertEqual(result["youtube"]["filter_status"], "unverifiable")
+        self.network.assert_not_called()
+        self.reserve.assert_not_called()
+
+    def test_invalid_slideshow_data_stops_new_searches(self):
+        with patch("social.request", return_value={"data":dict(videos=[], slideshows={"items":{}})}) as request:
+            result = self.cli("--check", "market", "--live", status=1)
+        request.assert_called_once()
+        self.assertEqual(result["tiktok"]["filter_status"], "unverifiable")
+        self.assertIn("not_requested_after_error", result["instagram"]["flags"])
+        self.assertIn("not_requested_after_error", result["youtube"]["flags"])
+
+    def test_subject_secrets_fail_before_search_and_never_print(self):
+        self.cli("--check", "example", "--prefer-format", "classified", "--live", status=2)
+        self.cli("--check", "virlo_tkn_" + "example", status=2)
+        self.reserve.assert_not_called()
+        self.network.assert_not_called()
+        doc = dict(data=dict(videos=[], slideshows=dict(items=[], not_applied=["classified"])))
+        with patch("social.request", return_value=doc):
+            self.cli("--check", "example", "--live", status=2)
 
     def test_local_windows_and_two_call_limit(self):
         dates, paths = topics.lists("global", NOW, False)

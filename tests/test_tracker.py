@@ -27,6 +27,13 @@ def example_review(verified=False):
                 creators_7d=12, creators_prev_7d=5, clips=clips)
 
 
+def example_subject():
+    return dict(source="https://example.com/subject", playable=True,
+                topic=dict(name="Example theme", local_date=tracker.local_day(), basis="weekly_creators",
+                           creators_7d=44, creators_prev_7d=31, comparable=True),
+                clips=[dict(clip, subject="Example theme") for clip in example_review(True)["clips"]])
+
+
 def fake_collect(history, callback, *, reuse):
     # Exercise the normal parser, snapshot writer and queue builder. The chart
     # deliberately orders its universes differently from their numeric IDs.
@@ -61,6 +68,8 @@ class WorkflowTests(TestCase):
         if status == "done" and key.startswith("trend."):
             kw.update(source="https://example.com/source", note="Synthetic platform coverage")
         if status == "done" and key in {"subject", "format"}:
+            if key == "subject" and "note" not in kw:
+                kw.setdefault("subject_review", example_subject())
             kw.setdefault("note", "unverified")
         if status == "done" and key == "format" and tracker.tasks(self.view())["trend.formats"]["status"] == "done":
             kw.setdefault("format_review", example_review())
@@ -171,7 +180,9 @@ class WorkflowTests(TestCase):
         self.mark("format", note="unverified")
         with self.assertRaisesRegex(ValueError, "public source"):
             self.mark("subject", note="verified")
-        self.mark("subject", note="verified", source="https://example.com/subject")
+        with self.assertRaisesRegex(ValueError, "desk.py subject"):
+            self.mark("subject", note="verified", source="https://example.com/subject")
+        self.mark("subject", subject_review=example_subject())
         with self.assertRaisesRegex(ValueError, "locked"):
             self.mark("trend.instagram", "running")
         with self.assertRaisesRegex(ValueError, "apply"):
@@ -194,7 +205,7 @@ class WorkflowTests(TestCase):
                     break
                 task["status"] = "done"
         self.mark("format", format_review=example_review(verified=True))
-        self.mark("subject", note="verified", source="https://example.com/topic")
+        self.mark("subject", subject_review=example_subject())
         self.mark("apply")
         with self.assertRaisesRegex(ValueError, "exactly one"):
             self.mark("fit", note="tool and counter")
@@ -227,10 +238,17 @@ class WorkflowTests(TestCase):
                 self.assertEqual(task["status"], "running" if preview else "done")
         self.assertEqual(task["receipt"]["above_baseline"], 2)
         self.mark("subject", note="unverified")
-        self.mark("apply")
-        self.mark("fit", note="tool")
+        self.assertEqual(self.view()["decision"], "hold")
+        for step in ("apply", "fit", "proposal", "evaluation"):
+            self.assertEqual(tracker.tasks(self.view())[step]["status"], "skipped")
+            with self.assertRaisesRegex(ValueError, "No verified viral subject"):
+                self.mark(step, "running")
+        self.mark("report", "running")
+        self.mark("report", report="")
+        self.assertTrue(self.view()["finished"])
         self.assertNotIn(review["action"], str(self.view()))
         index = desk.source_index(self.data, self.rid)
+        self.assertIn("No game recommendation", index)
         self.assertIn("2/2 clips above baseline", index)
         self.assertIn(review["clips"][0]["url"], index)
 
@@ -277,9 +295,35 @@ class WorkflowTests(TestCase):
                 task["status"] = "skipped" if task["id"].startswith("trend.") else "done"
             tracker.tasks(run)["trend.roblox"]["status"] = "done"
         for key in ("format", "subject"):
-            with self.assertRaisesRegex(ValueError, "desk.py format|social evidence"):
+            with self.assertRaisesRegex(ValueError, "desk.py (format|subject)|social evidence"):
                 self.mark(key, note="verified", source="https://example.com/chart")
             self.mark(key, note="unverified")
+
+    def test_subject_preview_receipt_and_hold(self):
+        import io, json
+        with tracker.edit(self.data, self.rid) as run:
+            for task in tracker.tasks(run).values():
+                if task["id"] == "format":
+                    break
+                task["status"] = "skipped" if tracker.VIDEO.fullmatch(task["id"]) else "done"
+        self.mark("format", format_review=example_review(True))
+        self.mark("subject", "running")
+        review = example_subject()
+        args = ["--data-dir", str(self.data), "subject", self.rid]
+        for preview in (True, False):
+            if not preview:
+                review["clips"].pop()
+            with patch("sys.stdin", io.StringIO(json.dumps(review))), patch("builtins.print") as output:
+                desk.execute(desk.parser().parse_args(args + (["--preview"] if preview else [])))
+                result = json.loads(output.call_args.args[0])
+            self.assertEqual(result["status"], "verified" if preview else "unverified")
+            self.assertEqual(tracker.tasks(self.view())["subject"]["status"], "running" if preview else "done")
+        self.assertEqual(self.view()["decision"], "hold")
+        self.assertEqual(tracker.tasks(self.view())["format"]["note"], "verified")
+        self.assertEqual(tracker.tasks(self.view())["subject"]["receipt"]["creator_count"], 1)
+        self.assertIn("Example theme", desk.source_index(self.data, self.rid))
+        self.assertIn("Fewer than two", desk.source_index(self.data, self.rid))
+        self.mark("report", report="")
 
     def test_concurrent_workers_and_complete_run(self):
         with ThreadPoolExecutor(max_workers=6) as pool:
