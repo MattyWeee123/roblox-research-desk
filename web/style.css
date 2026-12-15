@@ -181,3 +181,6 @@ footer { padding-top: 15px; }
 .info code { background: #f0f3f1; border-radius: 4px; padding: 1px 5px; }
 .task:focus { background: #f5fcf8; outline: 2px solid #3a947b; outline-offset: 3px; border-radius: 5px; }
 .recovery strong, .error strong { display: block; }
+
+#metrics dd { font-size: clamp(18px, 2vw, 24px); letter-spacing: -.04em; }
+@media (max-width: 560px) { #metrics {grid-template-columns: repeat(2,minmax(0,1fr)); row-gap: 10px;} }

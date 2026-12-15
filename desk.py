@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Start a chart screen and record live, agent-reported research checkpoints."""
 import argparse
+import html
 import json
 import sys
 import webbrowser
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 import dashboard
 import screen
@@ -19,6 +21,8 @@ def collect_run(data, rid, fresh=False):
         if run["queue"]:
             if fresh:
                 raise ValueError("This run already has a verified shortlist. Its snapshot is locked.")
+            tracker.validate_earnings(data, run["queue"], run["date"])
+            tracker.validate_review_tasks(run)
             return run["queue"]
         if run["date"] != tracker.local_day():
             raise ValueError("Use start to collect today's data.")
@@ -33,14 +37,14 @@ def collect_run(data, rid, fresh=False):
             if key == "compare":
                 recovery = "Check the prior snapshot and chart definitions before retrying. Keep changed definitions separate."
             elif key == "shortlist":
-                recovery = "Check genre coverage and local storage, then run python3 desk.py start."
+                recovery = "Check Top Earning coverage and local storage, then run python3 desk.py start."
             else:
                 recovery = "Check chart access and filters, then run python3 desk.py start --fresh."
             tracker.mark(data, rid, key, status, worker="Chart collector", machine=True,
                          note=note[:400], recovery=recovery if status == "failed" else "")
 
         try:
-            selection = screen.collect(data / "snapshots", update, reuse=not fresh)
+            selection = screen.collect(data / screen.METHOD, update, reuse=not fresh)
             tracker.mark(data, rid, "shortlist", "done", worker="Chart collector", machine=True,
                          note=summary, selection=selection)
             return selection
@@ -69,6 +73,55 @@ def show_status(data, rid):
                 print("   ", t["note"], t["recovery"] or "")
 
 
+def source_index(data, rid):
+    """Print a dated Markdown index of the actual review receipts, including gaps."""
+    run = tracker.read(data, rid)
+    selection = run["queue"]
+    if not selection:
+        raise ValueError("The chart has not been collected.")
+    tracker.validate_earnings(data, selection, run["date"])
+    tracker.validate_review_tasks(run)
+    tasks = tracker.tasks(run)
+
+    def label(s):
+        return html.escape(s).replace("|", "&#124;").replace("[", "&#91;").replace("]", "&#93;").replace("\n", " ")
+
+    rows, count, covered, earlier = [], 0, 0, 0
+    for entry in selection["queue"]:
+        i, links, completed = entry["rank"], [], 0
+        for n in range(1, 4):
+            task = tasks[f"g{i}.v{n}"]
+            if task["status"] != "done":
+                links.append(label(task["status"] + " " + (task["note"] or "")))
+                continue
+            completed += 1
+            earlier += int(task["finished"] < run["started"])
+            video = tracker.video_id(task["source"])
+            seconds = parse_qs(urlsplit(task["source"]).query)["t"][0].rstrip("s")
+            links.append(f'[{label(task["note"])}](https://www.youtube.com/watch?v={video}&t={seconds}s)')
+        count += completed
+        covered += int(completed == 3)
+        name = f'[{label(entry["game"])}]({entry["url"]})'
+        rows.append(f'| {i} | {name} | ' + ' | '.join(links) + ' |')
+    chart = tasks["chart.all.E"]["source"]
+    return "\n".join([
+        f'# Roblox Top Earning · {run["date"]}',
+        "",
+        f'[Worldwide, all devices and ages]({chart}) · Snapshot taken {selection["fetched"]}.',
+        'The chart link opens the live list. This table preserves the ranks at collection.',
+        "",
+        f'**{covered}/{screen.SIZE} games with three reviews · {count}/{screen.SIZE * 3} linked transcripts**',
+        "",
+        f'{earlier} reviews carried over from earlier work.' if earlier else "",
+        'Upload ages are relative to the study date. Each video link opens the cited passage.',
+        'Some creators appear across several games. Auto-generated captions may contain errors.',
+        "",
+        "| Rank | Game | Source 1 | Source 2 | Source 3 |",
+        "| ---: | --- | --- | --- | --- |",
+        *rows,
+    ])
+
+
 def parser():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--data-dir", type=Path, default=DATA, help="Isolate a separate test run or workspace")
@@ -83,6 +136,7 @@ def parser():
             sub.add_argument("--label", help="Short name for a new run")
     commands.add_parser("status").add_argument("run", nargs="?")
     commands.add_parser("queue").add_argument("run")
+    commands.add_parser("sources").add_argument("run")
     sub = commands.add_parser("mark")
     sub.add_argument("run")
     sub.add_argument("task")
@@ -123,6 +177,8 @@ def execute(args):
             print("Ready for agent research. Follow AGENTS.md and check status before assigning work.")
     elif args.command == "status":
         show_status(data, args.run)
+    elif args.command == "sources":
+        print(source_index(data, args.run))
     elif args.command == "queue":
         queue = tracker.read(data, args.run)["queue"]
         if not queue:

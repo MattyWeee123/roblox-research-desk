@@ -1,6 +1,5 @@
 """Build an auditable weekly research queue. No model, browser login or private data."""
 import argparse
-from collections import Counter
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 import json
@@ -14,11 +13,12 @@ import uuid
 from zoneinfo import ZoneInfo
 
 BASE = Path(__file__).resolve().parent
-DEV = ("high_end_phone", "computer")
-DEVICE_KEYS = {"high_end_phone": "phone", "computer": "computer"}
-CHART = {"E": "top-earning", "U": "up-and-coming", "T": "top-trending",
-         "R": "top-revisited", "F": "fun-with-friends", "P": "most-popular"}
-WEIGHTS = dict(E=30, U=25, R=20, T=15, F=10)
+DEV = ("all",)
+DEVICE_KEYS = {"all": "all"}
+CHART = {"E": "top-earning"}
+CONTEXT = {"trending":"top-trending", "new":"up-and-coming", "popular":"most-popular",
+           "social":"fun-with-friends", "revisited":"top-revisited"}
+METHOD = "top-earning-worldwide-all-devices"
 SIZE = 50
 URL = "https://apis.roblox.com/explore-api/v1/get-sort-content"
 LOCAL = ZoneInfo("America/New_York")
@@ -110,87 +110,29 @@ def _write_snapshot(path, snapshot):
         Path(tmp.name).unlink(missing_ok=True)
 
 
-def merged(snap):
-    """Join by universe ID. Keep a separate rank per device."""
-    rows = {}
-    for key, data in snap["charts"].items():
-        device, col = key.split("/")
-        for rank, (uid, place, name, genre) in enumerate(data["rows"], 1):
-            row = rows.setdefault(uid, {"game": name, "genre": genre, "id": uid,
-                                        "place": place, "ranks": {}})
-            row["ranks"].setdefault(col, [None, None])[DEV.index(device)] = rank
-    return rows
-
-
-def score(game):
-    """Award evidence points for observed ranks. Missing ranks convey no revenue estimate."""
-    return round(sum(
-        weight * sum((SIZE + 1 - rank) / SIZE for rank in game["ranks"].get(col, []) if rank)
-        / len(DEV) for col, weight in WEIGHTS.items()
-    ), 3)
-
-
 def shortlist(snapshot, previous=None):
-    games = merged(snapshot)
-    last = merged(previous) if previous else {}
-    pool = sorted(games.values(), key=lambda g: (-score(g), g["id"]))
-    ids = set()
-    counts = Counter()
+    """Preserve the worldwide all-device Top Earning order verbatim."""
+    source = snapshot["charts"]["all/E"]
+    _validate_chart("all/E", source)
+    last = {row[0]: n for n, row in enumerate(previous["charts"]["all/E"]["rows"], 1)} if previous else {}
     queue = []
-
-    def add(role, group):
-        pick = next((g for g in group if g["id"] not in ids and counts[g["genre"]] < 2), None)
-        if pick is None:
-            return None
-        ids.add(pick["id"])
-        counts[pick["genre"]] += 1
-        detail = {
-            "role": role, "game": pick["game"], "genre": pick["genre"],
-            "universe": pick["id"], "url": "https://www.roblox.com/games/" + str(pick["place"]),
-            "score": score(pick), "positions": pick["ranks"],
-        }
+    for rank, (uid, place, name, genre) in enumerate(source["rows"], 1):
+        entry = dict(rank=rank, role=f"Top Earning #{rank}", game=name,
+                     genre=genre, universe=uid, url=f"https://www.roblox.com/games/{place}")
         if previous:
-            old = last.get(pick["id"])
-            detail["previous_positions"] = old["ranks"] if old else "outside prior sample"
-        queue.append(detail)
-        return pick
+            entry["prior_rank"] = last.get(uid)
+        queue.append(entry)
+    return dict(as_of_ET=snapshot["date"], prior=previous["date"] if previous else None,
+                method=METHOD, unique=len(queue), rank_limit=SIZE, queue=queue,
+                fetched=source["fetched"], definition=source["definition"])
 
-    def has(game, cols):
-        return all(c in game["ranks"] for c in cols)
 
-    first = add("Recent earner", [g for g in pool if has(g, "UE")])
-    # Prefer a same-device popularity match for the strongest recent earner.
-    if first:
-        def similarity(game):
-            paired = zip(first["ranks"].get("P", []), game["ranks"].get("P", []))
-            same = [abs(a - b) for a, b in paired if a and b]
-            return (min(same) if same else 100, -score(game), game["id"])
-
-        near = sorted((g for g in pool if first["genre"] == g["genre"]
-                       and has(g, "U") and not has(g, "E")), key=similarity)
-        add("Same-genre comparison outside E", near)
-
-    add("Retention and spending", [g for g in pool if has(g, "RE")])
-    add("Recent growth", [g for g in pool if has(g, "UT")])
-    add("Social play", [g for g in pool if has(g, "F") and any(has(g, c) for c in "TUE")])
-    if previous:
-        # Moving from rank 51 to 50 also counts as entry into the sample.
-        def entered(game):
-            before = last.get(game["id"], {}).get("ranks", {})
-            return any(c in game["ranks"] and c not in before for c in "EUT")
-        add("New to a sampled spending or growth chart", [g for g in pool if entered(g)])
-
-    if len(queue) < 6:
-        add("Second recent earner", [g for g in pool if has(g, "UE")])
-    while len(queue) < 6:
-        if add("Additional reference", pool) is None:
-            raise ValueError("Insufficient genre variety for a balanced sample")
-    return {
-        "as_of_ET": snapshot["date"], "prior": previous["date"] if previous else None,
-        "positions_order": ["Standard Phone", "Computer"], "charts": CHART,
-        "weights": WEIGHTS, "unique": len(pool), "rank_limit": SIZE,
-        "new_earners": sum(has(g, "UE") for g in pool), "queue": queue,
-    }
+def context(name):
+    """Get a separate chart only when a follow-up question needs it."""
+    slug = CONTEXT[name]
+    chart = _parse_chart(download("all", slug), "all", slug)
+    _validate_chart(slug, chart)
+    return {"sort": slug, **chart}
 
 
 def collect(history, callback, *, reuse=True):
@@ -252,28 +194,29 @@ def _collect(history, callback, *, reuse=True, show=None, import_dir=None, save=
             _validate(previous, prior_day)
             if any(v["definition"] != previous["charts"][k]["definition"]
                    for k, v in snapshot["charts"].items()):
-                raise ValueError("Chart definitions changed. Review before comparing or scoring.")
+                raise ValueError("Chart definitions changed. Review before comparing.")
     callback("compare", "done", f"Matched the {prior_day} snapshot." if previous else
              "Baseline only. No snapshot from seven days earlier.")
 
-    with _step(callback, "shortlist", "Scoring universes and selecting references."):
+    with _step(callback, "shortlist", "Keeping all 50 games in the published Top Earning order."):
         result = shortlist(snapshot, previous)
         if save and not cached and not (import_dir and path.exists()):
             _write_snapshot(path, snapshot)
-    callback("shortlist", "done", f"Selected six references from {result['unique']} games.")
+    callback("shortlist", "done", f"Ranked {len(result['queue'])} references from {result['unique']} games.")
     return result
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--history", type=Path, default=BASE / ".desk" / "snapshots")
+    parser.add_argument("--history", type=Path, default=BASE / ".desk" / METHOD)
     source = parser.add_mutually_exclusive_group()
+    source.add_argument("--context", choices=list(CONTEXT), help="Read an optional chart separately")
     source.add_argument("--import-dir", type=Path)
     source.add_argument("--show", type=date.fromisoformat)
     source.add_argument("--check-live", action="store_true", help="Verify live data without saving")
     args = parser.parse_args()
     try:
-        result = _collect(args.history, lambda *_: None, reuse=not args.check_live,
+        result = context(args.context) if args.context else _collect(args.history, lambda *_: None, reuse=not args.check_live,
                           show=args.show, import_dir=args.import_dir, save=not args.check_live)
     except (ValueError, TypeError, KeyError, RuntimeError, OSError) as exc:
         parser.error(str(exc))

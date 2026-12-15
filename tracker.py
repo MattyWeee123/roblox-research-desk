@@ -11,10 +11,10 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from plan import plan
-from screen import LOCAL
+from screen import LOCAL, METHOD, SIZE
 
 RUN_ID = re.compile(r"[0-9]{8}-[0-9]{6}-[a-f0-9]{4}")
-VIDEO = re.compile(r"g[1-6]\.v[1-3]")
+VIDEO = re.compile(r"g[1-9][0-9]*\.v[1-3]")
 TERMINAL = {"done", "skipped"}
 STATES = TERMINAL | {"running", "waiting", "failed"}
 URL_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be"}
@@ -88,12 +88,13 @@ def event(run, key, status, text, worker):
 def create(data, label=None):
     with lock(data / "create.lock"):
         for rid in ids(data):
-            if read(data, rid)["date"] == local_day():
+            candidate = read(data, rid)
+            if candidate["date"] == local_day() and candidate.get("method") == METHOD:
                 return rid
         start = datetime.now(timezone.utc)
         rid = start.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(2)
-        label = label or start.astimezone(LOCAL).strftime("Weekly research · %b %d")
-        run = dict(id=rid, date=local_day(), label=label, started=now(), finished=None,
+        label = label or start.astimezone(LOCAL).strftime("Top Earning · %b %d")
+        run = dict(id=rid, method=METHOD, date=local_day(), label=label, started=now(), finished=None,
                    events=[], stages=plan(), queue=None, report=False)
         event(run, None, "running", "Research run created", "Coordinator")
         save(data, run)
@@ -123,7 +124,16 @@ def video_id(url):
         vid = parse_qs(parsed.query).get("v", [""])[0] if path == ["watch"] else ""
     if not re.fullmatch(r"[-_a-zA-Z0-9]{11}", vid):
         raise ValueError("Supply a link to a specific YouTube video.")
+    if not re.fullmatch(r"[0-9]+s?", parse_qs(parsed.query).get("t", [""])[0]):
+        raise ValueError("Link to the reviewed passage with a timestamp, e.g. t=42s.")
     return vid
+
+
+def creator(note):
+    channel, _, age = (note or "").partition("·")
+    if not channel.strip() or not age.strip():
+        raise ValueError("Use --note 'Creator · upload date or age · timestamp'.")
+    return channel.strip().casefold()
 
 
 def prerequisites(run, key):
@@ -141,6 +151,37 @@ def prerequisites(run, key):
     if stage_id == "brief":
         return ["rank"] + ([] if key != "report" else [t["id"] for t in stages[-1]["tasks"][:-1]])
     return []
+
+
+def validate_earnings(data, selection, expected_date):
+    """Verify rank-to-universe alignment against the frozen chart, independent of the queue."""
+    from screen import _validate, shortlist
+    if selection.get("method") != METHOD or selection.get("as_of_ET") != expected_date:
+        raise ValueError("Expected the worldwide Top Earning method and this run's snapshot date.")
+    day = datetime.fromisoformat(expected_date).date()
+    snapshot = json.loads((data / METHOD / f"{day}.json").read_text(encoding="utf-8"))
+    _validate(snapshot, day)
+    official = shortlist(snapshot)
+    rows = selection.get("queue") or []
+    if (selection.get("unique") != SIZE or len(rows) != SIZE or
+            any(any(actual.get(k) != v for k, v in expected.items())
+                for actual, expected in zip(rows, official["queue"]))):
+        raise ValueError("Expected the complete worldwide Top Earning list in published rank order.")
+
+
+def validate_review_tasks(run):
+    expected = [t["id"] for t in plan(run["queue"]["queue"])[2]["tasks"]]
+    if [t["id"] for t in run["stages"][2]["tasks"]] != expected:
+        raise ValueError("The task list must cover all 50 games and all 150 reviews.")
+    seen, creators = set(), set()
+    for key, t in tasks(run).items():
+        if VIDEO.fullmatch(key) and t["status"] == "done":
+            vid = video_id(t["source"] or "")
+            who = key.split(".")[0], creator(t.get("note"))
+            if who in creators or vid in seen:
+                raise ValueError(f"Check the creator note and distinct source for {key}.")
+            seen.add(vid)
+            creators.add(who)
 
 
 def mark(data, rid, key, status, *, worker="Coordinator", note="", source=None,
@@ -176,7 +217,7 @@ def mark(data, rid, key, status, *, worker="Coordinator", note="", source=None,
             if status == "skipped" and not (VIDEO.fullmatch(key) or key.startswith("trend.")):
                 raise ValueError("Only missing video or trend evidence may be skipped.")
             if t["status"] == "skipped":
-                dependent = "audit" if key.startswith("trend.") else key[:2] + ".note"
+                dependent = "audit" if key.startswith("trend.") else key.split(".")[0] + ".note"
                 if all_tasks[dependent]["status"] != "pending":
                     raise ValueError(f"Evidence is locked after {dependent} starts.")
             missing = [k for k in prerequisites(run, key) if all_tasks[k]["status"] not in TERMINAL]
@@ -184,9 +225,14 @@ def mark(data, rid, key, status, *, worker="Coordinator", note="", source=None,
                 raise ValueError("Resolve first: " + ", ".join(missing))
             if status == "done" and VIDEO.fullmatch(key):
                 vid = video_id(source or "")
+                channel = creator(note)
                 for other_key, other in all_tasks.items():
-                    if VIDEO.fullmatch(other_key) and other["status"] == "done" and video_id(other["source"]) == vid:
+                    if not VIDEO.fullmatch(other_key) or other["status"] != "done":
+                        continue
+                    if video_id(other["source"]) == vid:
                         raise ValueError(f"Already reviewed as {other_key}. Find an independent source.")
+                    if other_key.split(".")[0] == key.split(".")[0] and creator(other["note"]) == channel:
+                        raise ValueError(f"Same creator as {other_key}. Find an independent source.")
         stamp = now()
         if not t["started"] or t["status"] in ("failed", "skipped", "waiting"):
             t["started"] = stamp
@@ -195,11 +241,12 @@ def mark(data, rid, key, status, *, worker="Coordinator", note="", source=None,
                  note=note or None, error=note if status == "failed" else None,
                  recovery=recovery or None, source=source or t["source"])
         if selection is not None:
-            if selection["as_of_ET"] != run["date"]:
-                raise ValueError("The snapshot date does not match this run.")
+            validate_earnings(data, selection, run["date"])
             run["queue"] = selection
             run["stages"][2] = plan(selection["queue"])[2]
         if report is not None:
+            validate_earnings(data, run["queue"], run["date"])
+            validate_review_tasks(run)
             if any(v["status"] not in TERMINAL for v in tasks(run).values()):
                 raise ValueError("Resolve all outstanding tasks before closing the run.")
             if report:
@@ -246,7 +293,7 @@ def stage_time(s):
 
 
 def progress(items):
-    return round(100 * sum(t["status"] in TERMINAL for t in items) / len(items))
+    return 100 * sum(t["status"] == "done" for t in items) // len(items)
 
 
 def state(data, run_id=None):
@@ -254,6 +301,8 @@ def state(data, run_id=None):
     for rid in ids(data):
         r = read(data, rid)
         r["status"] = indicator(tasks(r).values(), overall=True)
+        if r.get("finished") and r["status"] != "done":
+            r["status"] = "partial"
         runs.append({k: r[k] for k in ("id", "label", "status", "started")})
         if rid == run_id or (run_id is None and selected is None):
             selected = r
@@ -273,7 +322,10 @@ def state(data, run_id=None):
         estimates = [s["eta"] for s in r["stages"]]
         r["eta"] = sum(estimates) if None not in estimates else None
         queue = r.pop("queue") or {}
-        r["metrics"] = dict(games=queue.get("unique", 0), references=len(queue.get("queue", [])),
+        expected = len(queue.get("queue", []))
+        covered = sum(all(by_id[f"g{i}.v{j}"]["status"] == "done" for j in (1,2,3))
+                      for i in range(1,expected+1))
+        r["metrics"] = dict(covered=covered, target=expected * 3, games=queue.get("unique", 0), references=len(queue.get("queue", [])),
                             charts=sum(k.startswith("chart.") and t["status"] == "done" for k,t in by_id.items()),
                             transcripts=sum(bool(VIDEO.fullmatch(k)) and t["status"] == "done" for k,t in by_id.items()))
     return dict(runs=runs, run=selected)

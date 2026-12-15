@@ -140,17 +140,18 @@ function renderOverview() {
   $("run-id").textContent = join([run.id && "Run ID " + run.id, "Local time", "Estimates exclude pauses"]);
   $("percentage").textContent = percent(run) + "%";
   $("overall-bar").value = percent(run);
-  const settled = jobs.filter(j => closed(j.task)).length;
+  const settled = jobs.filter(j => j.task.status === "done").length;
   const count = element("span", "", settled + " of " + jobs.length + " tasks");
-  count.title = "Completed and skipped tasks";
+  count.title = "Completed tasks only. Gaps are excluded.";
   const time = element("span");
   addTime(time, run);
   $("timing").replaceChildren(count, time);
   $("metrics").replaceChildren();
-  for (const [key, label] of [["charts", "Charts"], ["games", "Games"], ["references", "References"], ["transcripts", "Transcripts"]]) {
+  for (const [key, label] of [["charts", "Charts"], ["games", "Screened"], ["covered", "3/3 reviews"], ["transcripts", "Transcripts"]]) {
     const col = element("div");
     const value = run.metrics?.[key];
-    col.append(element("dt", "", label), element("dd", "", Number.isFinite(value) ? value.toLocaleString() : "—"));
+    const total = key === "covered" ? run.metrics?.references : key === "transcripts" ? run.metrics?.target : null;
+    col.append(element("dt", "", label), element("dd", "", Number.isFinite(value) ? value.toLocaleString() + (total ? "/" + total : "") : "—"));
     $("metrics").append(col);
   }
 }
@@ -215,6 +216,7 @@ function renderTask(job) {
 }
 
 function isOpen(stage) {
+  if (stage.id === "games" && stage.tasks.length > 50) return expanded.get(stage.id) ?? false;
   return expanded.get(stage.id) ?? (stage.status === "running" || stage.status === "failed" ||
     stage.tasks?.some(t => t.status === "waiting" || t.status === "failed"));
 }
@@ -230,7 +232,7 @@ function setOpen(i, open) {
 }
 
 function renderWorkflow() {
-  $("stage-count").textContent = stages.filter(s => closed(s) || s.finished).length + " of " + stages.length + " stages";
+  $("stage-count").textContent = stages.filter(s => s.status === "done").length + " of " + stages.length + " stages";
   const rows = stages.map((stage, i) => {
     const row = element("div", "stage");
     const head = button(null, "stage-button " + stateOf(stage), () => setOpen(i, !isOpen(stage)));
@@ -244,7 +246,7 @@ function renderWorkflow() {
     const line = element("span", "line");
     const tasks = jobs.filter(j => j.stageIndex === i);
     line.append(element("strong", "", statuses.get(stateOf(stage))),
-      element("span", "", tasks.filter(j => closed(j.task)).length + "/" + tasks.length));
+      element("span", "", tasks.filter(j => j.task.status === "done").length + "/" + tasks.length));
     const bar = element("progress");
     bar.max = 100;
     bar.value = percent(stage);
