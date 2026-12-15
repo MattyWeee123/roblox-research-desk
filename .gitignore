@@ -1,0 +1,17 @@
+.desk/
+snapshots/
+runs/
+reports/
+*.log
+*.local
+*.json
+*.jsonl
+*.csv
+*.srt
+*.vtt
+*.sqlite*
+.env*
+__pycache__/
+*.py[cod]
+.venv/
+.DS_Store

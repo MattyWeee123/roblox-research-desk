@@ -1,0 +1,279 @@
+"""Local, atomic run state shared by the coordinator, workers and read-only UI."""
+import fcntl
+import json
+import os
+import re
+import secrets
+import tempfile
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+from plan import plan
+from screen import LOCAL
+
+RUN_ID = re.compile(r"[0-9]{8}-[0-9]{6}-[a-f0-9]{4}")
+VIDEO = re.compile(r"g[1-6]\.v[1-3]")
+TERMINAL = {"done", "skipped"}
+STATES = TERMINAL | {"running", "waiting", "failed"}
+URL_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be"}
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+
+
+def local_day():
+    return datetime.now(LOCAL).date().isoformat()
+
+
+def run_folder(data, rid):
+    if not isinstance(rid, str) or not RUN_ID.fullmatch(rid):
+        raise KeyError("Invalid run ID")
+    return data / "runs" / rid
+
+
+@contextmanager
+def lock(path, blocking=True):
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with path.open("a") as file:
+        try:
+            fcntl.flock(file, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
+        except BlockingIOError:
+            raise ValueError("A collector is already running. Check the live dashboard.") from None
+        yield
+
+
+def atomic_write(path, content):
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd, name = tempfile.mkstemp(dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            stream.write(content)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(name, path)
+    finally:
+        Path(name).unlink(missing_ok=True)
+
+
+def read(data, rid):
+    try:
+        return json.loads((run_folder(data, rid) / "state.json").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        raise KeyError("Unknown run") from None
+
+
+def save(data, run):
+    path = run_folder(data, run["id"]) / "state.json"
+    atomic_write(path, json.dumps(run, ensure_ascii=False, separators=(",", ":")))
+
+
+def ids(data):
+    return sorted((p.parent.name for p in (data / "runs").glob("*/state.json")
+                   if RUN_ID.fullmatch(p.parent.name)), reverse=True)
+
+
+def tasks(run):
+    return {t["id"]: t for s in run["stages"] for t in s["tasks"]}
+
+
+def event(run, key, status, text, worker):
+    run["updated"] = now()
+    run["events"].append(dict(time=run["updated"], task=key, status=status,
+                              message=text, worker=worker))
+
+
+def create(data, label=None):
+    with lock(data / "create.lock"):
+        for rid in ids(data):
+            if read(data, rid)["date"] == local_day():
+                return rid
+        start = datetime.now(timezone.utc)
+        rid = start.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(2)
+        label = label or start.astimezone(LOCAL).strftime("Weekly research · %b %d")
+        run = dict(id=rid, date=local_day(), label=label, started=now(), finished=None,
+                   events=[], stages=plan(), queue=None, report=False)
+        event(run, None, "running", "Research run created", "Coordinator")
+        save(data, run)
+        return rid
+
+
+@contextmanager
+def edit(data, rid):
+    with lock(run_folder(data, rid) / "write.lock"):
+        run = read(data, rid)
+        if run["finished"]:
+            raise ValueError("This run is closed.")
+        yield run
+        save(data, run)
+
+
+def video_id(url):
+    parsed = urlsplit(url)
+    path = parsed.path.strip("/").split("/")
+    if parsed.hostname not in URL_HOSTS:
+        raise ValueError("A reviewed video requires a YouTube link.")
+    if parsed.hostname == "youtu.be":
+        vid = path[0]
+    elif path[0] in ("shorts", "live", "embed") and len(path) == 2:
+        vid = path[1]
+    else:
+        vid = parse_qs(parsed.query).get("v", [""])[0] if path == ["watch"] else ""
+    if not re.fullmatch(r"[-_a-zA-Z0-9]{11}", vid):
+        raise ValueError("Supply a link to a specific YouTube video.")
+    return vid
+
+
+def prerequisites(run, key):
+    """Only gate real dependencies. Trend work and disjoint games can overlap."""
+    stages = run["stages"]
+    stage_id = next(s["id"] for s in stages if any(t["id"] == key for t in s["tasks"]))
+    if stage_id == "games":
+        game, kind = key.split(".")
+        return [] if kind == "verify" else (
+            [game + ".verify"] + ([f"{game}.v{i}" for i in range(1, 4)] if kind == "note" else []))
+    if stage_id == "synthesis":
+        before = [t["id"] for s in stages[2:4] for t in s["tasks"]]
+        order = [t["id"] for t in stages[4]["tasks"]]
+        return before + order[:order.index(key)]
+    if stage_id == "brief":
+        return ["rank"] + ([] if key != "report" else [t["id"] for t in stages[-1]["tasks"][:-1]])
+    return []
+
+
+def mark(data, rid, key, status, *, worker="Coordinator", note="", source=None,
+         recovery="", machine=False, selection=None, report=None, takeover=False):
+    if status not in STATES:
+        raise ValueError("Unknown task status")
+    note, worker, recovery = note.strip(), worker.strip(), recovery.strip()
+    if not worker or len(worker) > 60 or len(note) > 400 or len(recovery) > 400:
+        raise ValueError("Use a short worker name (1–60 characters) and notes of at most 400 characters.")
+    if source:
+        url = urlsplit(source)
+        if url.scheme not in ("http", "https") or not url.hostname or url.username or len(source) > 1500:
+            raise ValueError("Use a public HTTP(S) link without credentials.")
+    if status in {"waiting", "failed", "skipped"} and not note:
+        raise ValueError("Explain the blocker or missing evidence with --note.")
+    if status == "failed" and not recovery:
+        raise ValueError("Supply a next step with --recovery.")
+    with edit(data, rid) as run:
+        all_tasks = tasks(run)
+        if key not in all_tasks:
+            raise KeyError(f"Unknown task {key}")
+        t = all_tasks[key]
+        if not machine:
+            if not run["queue"] or key.startswith("chart.") or key in {"validate", "compare", "shortlist"}:
+                raise ValueError("Use the chart collector for this step.")
+            if t["status"] == "running" and t["worker"] != worker:
+                if not (takeover and status == "running" and note):
+                    raise ValueError(f"Already assigned to {t['worker']}. Check its status first.")
+            if t["status"] == "done":
+                raise ValueError("This step is already complete.")
+            if key == "report" and status == "done" and report is None:
+                raise ValueError("Use finish to close the run.")
+            if status == "skipped" and not (VIDEO.fullmatch(key) or key.startswith("trend.")):
+                raise ValueError("Only missing video or trend evidence may be skipped.")
+            if t["status"] == "skipped":
+                dependent = "audit" if key.startswith("trend.") else key[:2] + ".note"
+                if all_tasks[dependent]["status"] != "pending":
+                    raise ValueError(f"Evidence is locked after {dependent} starts.")
+            missing = [k for k in prerequisites(run, key) if all_tasks[k]["status"] not in TERMINAL]
+            if missing:
+                raise ValueError("Resolve first: " + ", ".join(missing))
+            if status == "done" and VIDEO.fullmatch(key):
+                vid = video_id(source or "")
+                for other_key, other in all_tasks.items():
+                    if VIDEO.fullmatch(other_key) and other["status"] == "done" and video_id(other["source"]) == vid:
+                        raise ValueError(f"Already reviewed as {other_key}. Find an independent source.")
+        stamp = now()
+        if not t["started"] or t["status"] in ("failed", "skipped", "waiting"):
+            t["started"] = stamp
+        t.update(status=status, updated=stamp, worker=worker,
+                 finished=stamp if status in TERMINAL else None,
+                 note=note or None, error=note if status == "failed" else None,
+                 recovery=recovery or None, source=source or t["source"])
+        if selection is not None:
+            if selection["as_of_ET"] != run["date"]:
+                raise ValueError("The snapshot date does not match this run.")
+            run["queue"] = selection
+            run["stages"][2] = plan(selection["queue"])[2]
+        if report is not None:
+            if any(v["status"] not in TERMINAL for v in tasks(run).values()):
+                raise ValueError("Resolve all outstanding tasks before closing the run.")
+            if report:
+                atomic_write(run_folder(data, rid) / "report.md", report)
+                run["report"] = True
+            run["finished"] = stamp
+        event(run, key, status, note or t["title"], worker)
+
+
+def indicator(items, overall=False):
+    states = {t["status"] for t in items}
+    if states <= TERMINAL:
+        return "partial" if "skipped" in states else "done"
+    if "failed" in states:
+        return "failed"
+    if "running" in states:
+        return "running"
+    return "waiting" if overall or states != {"pending"} else "pending"
+
+
+def remaining(t, at):
+    if t["status"] in TERMINAL:
+        return 0
+    if t["status"] != "running":
+        return t["estimate"]
+    elapsed = (at - datetime.fromisoformat(t["started"])).total_seconds()
+    return max(1, round(t["estimate"] - elapsed)) if elapsed < t["estimate"] else None
+
+
+def stage_time(s):
+    if any(t["eta"] is None for t in s["tasks"]):
+        return None
+    if s["id"] in {"games", "trends"}:
+        # Each game is serial within a worker. Forecast up to three workers in parallel.
+        jobs = {}
+        for t in s["tasks"]:
+            name = t["id"].split(".")[0] if s["id"] == "games" else t["id"]
+            jobs[name] = jobs.get(name, 0) + t["eta"]
+        loads = [0] * 3
+        for cost in sorted(jobs.values(), reverse=True):
+            loads[loads.index(min(loads))] += cost
+        return max(loads)
+    return sum(t["eta"] for t in s["tasks"])
+
+
+def progress(items):
+    return round(100 * sum(t["status"] in TERMINAL for t in items) / len(items))
+
+
+def state(data, run_id=None):
+    runs, selected = [], None
+    for rid in ids(data):
+        r = read(data, rid)
+        r["status"] = indicator(tasks(r).values(), overall=True)
+        runs.append({k: r[k] for k in ("id", "label", "status", "started")})
+        if rid == run_id or (run_id is None and selected is None):
+            selected = r
+    if run_id is not None and selected is None:
+        raise KeyError("Unknown run")
+    if selected:
+        r, at = selected, datetime.now(timezone.utc)
+        for s in r["stages"]:
+            rows = s["tasks"]
+            for t in rows:
+                t["eta"] = remaining(t, at)
+            s["started"] = min((t["started"] for t in rows if t["started"]), default=None)
+            s["finished"] = max(t["finished"] for t in rows) if all(t["finished"] for t in rows) else None
+            s.update(status=indicator(rows), progress=progress(rows), eta=stage_time(s))
+        by_id = tasks(r)
+        r["progress"] = progress(by_id.values())
+        estimates = [s["eta"] for s in r["stages"]]
+        r["eta"] = sum(estimates) if None not in estimates else None
+        queue = r.pop("queue") or {}
+        r["metrics"] = dict(games=queue.get("unique", 0), references=len(queue.get("queue", [])),
+                            charts=sum(k.startswith("chart.") and t["status"] == "done" for k,t in by_id.items()),
+                            transcripts=sum(bool(VIDEO.fullmatch(k)) and t["status"] == "done" for k,t in by_id.items()))
+    return dict(runs=runs, run=selected)

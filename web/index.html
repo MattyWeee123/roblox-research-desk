@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f7f7f4">
+  <title>Roblox Research Desk</title>
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <svg xmlns="http://www.w3.org/2000/svg" class="symbols" aria-hidden="true">
+    <symbol id="down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="check" viewBox="0 0 24 24"><path d="m5 12 5 5 9-10"/></symbol>
+    <symbol id="failed" viewBox="0 0 24 24"><path d="M12 5v9m0 4v1"/></symbol>
+    <symbol id="waiting" viewBox="0 0 24 24"><path d="M9 6v12m6-12v12"/></symbol>
+    <symbol id="skipped" viewBox="0 0 24 24"><path d="M6 12h12"/></symbol>
+    <symbol id="running" viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 1-8.7 6.7"/></symbol>
+    <symbol id="open" viewBox="0 0 24 24"><path d="M7 17 18 6M7 6h11v11"/></symbol>
+    <symbol id="alert" viewBox="0 0 24 24"><path d="M12 8v5m0 3v.5M10.3 4a2 2 0 0 1 3.4 0l8 14a2 2 0 0 1-1.7 3H4a2 2 0 0 1-1.7-3Z"/></symbol>
+    <symbol id="agent" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="4"/><path d="m8 9 3 3-3 3m5 0h3"/></symbol>
+    <symbol id="history" viewBox="0 0 24 24"><path d="M3 5v5h5m-5 0a9 9 0 1 1 2 8m7-11v5l3.5 2"/></symbol>
+    <symbol id="clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+    <symbol id="refresh" viewBox="0 0 24 24"><path d="M3 10a9 9 0 0 1 16.8-2.4L21 10m0-6v6h-6m6 4a9 9 0 0 1-16.8 2.4L3 14m0 6v-6h6"/></symbol>
+    <symbol id="report" viewBox="0 0 24 24"><path d="M14 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8Zm0 0v5h5M9 12h6m-6 4h4"/></symbol>
+  </svg>
+  <header class="top">
+    <div class="frame toolbar">
+      <div class="brand">
+        <svg width="34" height="34" viewBox="0 0 36 36" fill="none" aria-hidden="true">
+          <path fill="#0a5248" d="m18 16 17 8.6L18 34 1 24.6z"/>
+          <path fill="#12937b" stroke="#fff" stroke-width="1.6" d="m18 8.8 17 8.6L18 26.8 1 17.4z"/>
+          <path fill="#17a88b" stroke="#fff" stroke-width="1.6" fill-rule="evenodd" d="m18 1 17 8.6L18 19 1 9.6zM13 10l5 2.6 5-2.6-5-2.6z"/>
+        </svg>
+        Roblox Research Desk
+      </div>
+      <div class="controls">
+        <span id="connection" role="status" title="Refreshing every two seconds">Connecting</span>
+        <label class="picker">
+          <svg class="icon" aria-hidden="true"><use href="#history"/></svg>
+          <select id="runs" aria-label="Choose research run"><option value="">Latest run</option></select>
+          <svg class="icon" aria-hidden="true"><use href="#down"/></svg>
+        </label>
+        <button id="refresh-now" aria-label="Refresh now" title="Refresh now"><svg class="icon" aria-hidden="true"><use href="#refresh"/></svg></button>
+      </div>
+    </div>
+  </header>
+  <main class="frame">
+    <div id="failure" class="notice" role="alert" hidden></div>
+    <div id="stale" class="notice" role="status" hidden></div>
+    <section id="empty" class="panel">
+      <svg class="icon" aria-hidden="true"><use href="#clock"/></svg>
+      <h1 id="empty-title">Checking for research runs…</h1>
+      <p id="empty-hint">This view updates automatically.</p>
+    </section>
+    <div id="dashboard" hidden>
+      <div class="headline">
+        <div>
+          <div class="headline-title">
+            <h1 id="label"></h1>
+            <span id="status" role="status"></span>
+          </div>
+          <div id="timestamps" class="secondary"></div>
+        </div>
+        <a id="report-link" class="primary" hidden><svg class="icon" aria-hidden="true"><use href="#report"/></svg>View report</a>
+      </div>
+      <section class="panel summary" aria-label="Run overview">
+        <div class="overall">
+          <div class="line">
+            <strong>Overall progress</strong>
+            <span id="percentage"></span>
+          </div>
+          <progress id="overall-bar" aria-label="Overall progress" max="100"></progress>
+          <div id="timing" class="secondary"></div>
+        </div>
+        <dl id="metrics"></dl>
+      </section>
+      <div id="diagnostics" class="notice" hidden></div>
+      <div class="columns">
+        <section class="panel workflow">
+          <div class="panel-heading">
+            <h2>Workflow</h2>
+            <span id="stage-count" class="secondary"></span>
+            <button id="toggle" class="text-button">Expand all</button>
+          </div>
+          <div id="stages"></div>
+        </section>
+        <aside>
+          <section class="panel">
+            <div class="panel-heading">
+              <h2>Active workers</h2>
+              <span id="worker-count" class="counter"></span>
+            </div>
+            <div id="workers"></div>
+          </section>
+          <section class="panel">
+            <div class="panel-heading">
+              <h2>Activity</h2>
+              <span id="event-count" class="counter"></span>
+              <button id="event-filter" aria-pressed="false" class="text-button">Issues only</button>
+            </div>
+            <div id="events"></div>
+            <button id="more" class="text-button" hidden>Show more</button>
+          </section>
+        </aside>
+      </div>
+      <footer class="secondary" id="run-id"></footer>
+    </div>
+    <noscript>This dashboard needs JavaScript to display research progress.</noscript>
+  </main>
+</body>
+</html>
