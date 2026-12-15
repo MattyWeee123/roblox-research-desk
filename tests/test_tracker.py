@@ -124,6 +124,29 @@ class WorkflowTests(TestCase):
         self.assertIsNone(self.view()["eta"])
         self.mark("g1.verify", worker="B")
 
+    def test_cli_handoff_and_named_report_worker(self):
+        def execute(*arguments):
+            args = desk.parser().parse_args(["--data-dir", str(self.data), *arguments])
+            with patch("builtins.print"):
+                desk.execute(args)
+
+        self.mark("g1.verify", "running", worker="Previous")
+        execute("mark", self.rid, "g1.verify", "running", "--worker", "Lead",
+                "--takeover", "--note", "Previous worker disconnected")
+        self.assertEqual(tracker.tasks(self.view())["g1.verify"]["worker"], "Lead")
+        for step in list(tracker.tasks(self.view()))[15:]:
+            if tracker.VIDEO.fullmatch(step):
+                self.mark(step, "skipped", note="No captions in fixture")
+            elif step == "report":
+                execute("mark", self.rid, step, "running", "--worker", "Lead")
+            else:
+                self.mark(step, worker="Lead")
+        with self.assertRaisesRegex(ValueError, "assigned"):
+            execute("finish", self.rid)
+        execute("finish", self.rid, "--worker", "Lead")
+        self.assertEqual(self.view()["status"], "partial")
+        self.assertTrue(self.view()["finished"])
+
     def test_collector_failure_then_retry(self):
         other = self.data / "separate"
         rid = tracker.create(other)

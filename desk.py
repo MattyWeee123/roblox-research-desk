@@ -92,6 +92,7 @@ def parser():
         sub.add_argument("--" + arg, default=argparse.SUPPRESS)
     sub = commands.add_parser("finish")
     sub.add_argument("run")
+    sub.add_argument("--worker", default="Coordinator", help="Worker holding the report task")
     sub.add_argument("--report", type=Path, help="Also store a user-requested Markdown copy locally")
     return p
 
@@ -128,7 +129,7 @@ def execute(args):
             raise ValueError("Chart selection has not completed.")
         print(json.dumps(queue, ensure_ascii=False, indent=1))
     elif args.command == "mark":
-        options = {k: v for k, v in vars(args).items() if k in ("worker", "note", "source", "recovery")}
+        options = {k: v for k, v in vars(args).items() if k in ("worker", "note", "source", "recovery", "takeover")}
         tracker.mark(data, args.run, args.task, args.status, **options)
         print(args.task, args.status)
     elif args.command == "finish":
@@ -137,7 +138,7 @@ def execute(args):
             content = args.report.read_text(encoding="utf-8")
             if not content.strip() or len(content) > 100000:
                 raise ValueError("Use a nonempty Markdown brief under 100,000 characters.")
-        tracker.mark(data, args.run, "report", "done", report=content,
+        tracker.mark(data, args.run, "report", "done", report=content, worker=args.worker,
                      note="Brief ready. See the local report." if content else "Brief ready in the research chat.")
         print(args.run, tracker.state(data, args.run)["run"]["status"])
 
