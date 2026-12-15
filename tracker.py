@@ -18,6 +18,7 @@ VIDEO = re.compile(r"g[1-9][0-9]*\.v[1-3]")
 TERMINAL = {"done", "skipped"}
 STATES = TERMINAL | {"running", "waiting", "failed"}
 URL_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be"}
+WORKFLOW = "one-prototype-v1"
 
 
 def now():
@@ -87,16 +88,34 @@ def event(run, key, status, text, worker):
 
 def create(data, label=None):
     with lock(data / "create.lock"):
+        previous = None
         for rid in ids(data):
             candidate = read(data, rid)
             if candidate["date"] == local_day() and candidate.get("method") == METHOD:
-                return rid
+                if candidate.get("workflow") == WORKFLOW:
+                    return rid
+                if previous is None and candidate.get("queue"):
+                    previous = candidate
         start = datetime.now(timezone.utc)
         rid = start.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(2)
-        label = label or start.astimezone(LOCAL).strftime("Top Earning · %b %d")
-        run = dict(id=rid, method=METHOD, date=local_day(), label=label, started=now(), finished=None,
+        label = label or start.astimezone(LOCAL).strftime("Top Earning · %b %d · One prototype")
+        run = dict(id=rid, method=METHOD, workflow=WORKFLOW, date=local_day(), label=label, started=now(), finished=None,
                    events=[], stages=plan(), queue=None, report=False)
         event(run, None, "running", "Research run created", "Coordinator")
+        if previous:
+            # Migrate verified facts only. The old report, notes and rankings remain history.
+            validate_earnings(data, previous["queue"], run["date"])
+            validate_review_tasks(previous)
+            run["queue"] = previous["queue"]
+            run["stages"] = plan(run["queue"]["queue"])
+            old = tasks(previous)
+            for stage in run["stages"][:3]:
+                for task in stage["tasks"]:
+                    key = task["id"]
+                    if old[key]["status"] == "done" and not key.endswith(".note"):
+                        for field in ("status", "source", "worker", "started", "updated", "finished", "note"):
+                            task[field] = old[key][field]
+            event(run, None, "running", f"Reused verified same-day chart and source receipts from {previous['id']}. Recheck loops.", "Coordinator")
         save(data, run)
         return rid
 
@@ -145,11 +164,14 @@ def prerequisites(run, key):
         return [] if kind == "verify" else (
             [game + ".verify"] + ([f"{game}.v{i}" for i in range(1, 4)] if kind == "note" else []))
     if stage_id == "synthesis":
-        before = [t["id"] for s in stages[2:4] for t in s["tasks"]]
+        before = [t["id"] for t in stages[2]["tasks"]]
         order = [t["id"] for t in stages[4]["tasks"]]
+        if key == "format" or "format" not in order:
+            before += [t["id"] for t in stages[3]["tasks"]]
         return before + order[:order.index(key)]
     if stage_id == "brief":
-        return ["rank"] + ([] if key != "report" else [t["id"] for t in stages[-1]["tasks"][:-1]])
+        order = [t["id"] for t in stages[-1]["tasks"]]
+        return [stages[4]["tasks"][-1]["id"]] + order[:order.index(key)]
     return []
 
 
@@ -185,7 +207,7 @@ def validate_review_tasks(run):
 
 
 def mark(data, rid, key, status, *, worker="Coordinator", note="", source=None,
-         recovery="", machine=False, selection=None, report=None, takeover=False):
+         recovery="", machine=False, selection=None, report=None, takeover=False, readings=None):
     if status not in STATES:
         raise ValueError("Unknown task status")
     note, worker, recovery = note.strip(), worker.strip(), recovery.strip()
@@ -199,6 +221,7 @@ def mark(data, rid, key, status, *, worker="Coordinator", note="", source=None,
         raise ValueError("Explain the blocker or missing evidence with --note.")
     if status == "failed" and not recovery:
         raise ValueError("Supply a next step with --recovery.")
+    results = None
     with edit(data, rid) as run:
         all_tasks = tasks(run)
         if key not in all_tasks:
@@ -217,12 +240,22 @@ def mark(data, rid, key, status, *, worker="Coordinator", note="", source=None,
             if status == "skipped" and not (VIDEO.fullmatch(key) or key.startswith("trend.")):
                 raise ValueError("Only missing video or trend evidence may be skipped.")
             if t["status"] == "skipped":
-                dependent = "audit" if key.startswith("trend.") else key.split(".")[0] + ".note"
+                dependent = key.split(".")[0] + ".note"
+                if key.startswith("trend."):
+                    dependent = "format" if "format" in all_tasks else "audit"
                 if all_tasks[dependent]["status"] != "pending":
                     raise ValueError(f"Evidence is locked after {dependent} starts.")
             missing = [k for k in prerequisites(run, key) if all_tasks[k]["status"] not in TERMINAL]
             if missing:
                 raise ValueError("Resolve first: " + ", ".join(missing))
+            if status == "done" and key.startswith("trend.") and (not source or not note):
+                raise ValueError("Link a public trend source and document coverage, or mark missing evidence skipped.")
+            if key == "principles" and status == "done":
+                from evidence import analyze
+                validate_earnings(data, run["queue"], run["date"])
+                validate_review_tasks(run)
+                results = analyze(run, readings)
+                note = f"Compared two readings of all {SIZE} ranks for each of {len(results)} candidate principles."
             if status == "done" and VIDEO.fullmatch(key):
                 vid = video_id(source or "")
                 channel = creator(note)
@@ -254,6 +287,7 @@ def mark(data, rid, key, status, *, worker="Coordinator", note="", source=None,
                 run["report"] = True
             run["finished"] = stamp
         event(run, key, status, note or t["title"], worker)
+    return results
 
 
 def indicator(items, overall=False):

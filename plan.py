@@ -37,26 +37,26 @@ def plan(queue=None):
             games.append(task(f"g{n}.v{i}", f"{name} · Video {i}",
                               f"Seek an independent perspective on {angle}. Read captions and link the relevant moment.", 90))
         games.append(task(f"g{n}.note", f"{name} · Core loop",
-                          "Summarize action, reward, next choice and reason to return in 35 words or fewer. Flag gaps.", 30))
+                          "Trace action, feedback, retained change and next decision. Name a general design principle, scope and competing explanation in the working notes.", 30))
     trends = [
-        task("trend.roblox", "Roblox momentum", "Use Top Trending and Up-and-Coming for format ideas. Check historical popularity separately.", 50),
-        task("trend.tiktok", "TikTok formats", "Check public examples from the past seven days and compare similar clips.", 110),
-        task("trend.youtube", "YouTube formats", "Look for independent recent examples of an opening, tension and payoff.", 100)]
+        task("trend.roblox", "Roblox context", "Check Trending and Up-and-Coming for presentation. Keep the earnings list fixed.", 65),
+        task("trend.tiktok", "TikTok", "Check dated organic TikTok examples and audience data availability. Link evidence or record the gap.", 120),
+        task("trend.youtube", "YouTube Shorts", "Verify actual Shorts, dates, distinct creators and comparable viewer counts.", 120),
+        task("trend.instagram", "Instagram Reels", "Verify actual Reels, dates, independent creators and reposts.", 120)]
     synthesis = [
-        task("audit", "Check the evidence", "Deduplicate reposts and creators. Qualify weak comparisons and conflicting advice.", 60),
-        task("patterns", "Rank two or three mechanics", "Count each game once per mechanic. Include counterexamples and an inexpensive test.", 80),
-        task("ideas", "Generate more than five concepts", "Vary actions, progression, social play and organic clip formats. Combine compatible mechanics.", 110),
-        task("rank", "Select five distinct hypotheses", "Compare every idea on the same criteria. Merge similar games before ranking.", 65)]
+        task("audit", "Check the 50 loops", "Audit source independence. Define each transferable principle, exclusions and a falsifiable test before counting.", 80),
+        task("principles", "Check transferable principles", "Two separate readings per principle across all games. Count agreements, conflicts, unknowns and genre coverage.", 300),
+        task("framework", "Evaluate one framework", "State the evidence for a feasible design, what could explain it instead, and its cheapest test. Flag unresolved choices.", 90),
+        task("apply", "Apply the principles", "Map each supported principle to a decision and observable player behavior. Explain exclusions and scope limits.", 80),
+        task("format", "Verify one presentation", "Compare creator baselines on each platform and check whether a real gameplay moment fits. Flag unvalidated formats.", 90)]
     brief = [
-        task(f"idea.{n}", f"Game proposal {n}", "Specify a promise, playable loop, effort, optional purchase, truthful clip and a falsifiable prediction.", 45)
-        for n in range(1, 6)]
-    brief.extend([
-        task("evaluation", "Plan the seven-day evaluation", "Define exposure and player minimums. Separate TikTok reach, replay and earnings. No paid ads.", 50),
-        task("report", "Check and deliver the brief", "Verify sources and coverage. Keep lessons provisional until explicitly approved.", 45)])
+        task("proposal", "One original game", "Give one playable loop, the first reward, the next choice, a truthful clip, purchase hypothesis, effort and risks.", 70),
+        task("evaluation", "Plan the seven-day test", "Predefine the primary comparison. Separate organic TikTok reach, active replay, returns, revenue and development effort.", 50),
+        task("report", "Check and deliver the brief", "Report one recommendation, evidence strength, missing data, and one decision-changing experiment. Keep lessons provisional.", 45)]
     return [
         stage("charts", "Collect Top Earning", "Worldwide · All devices · Robux spent in the past seven days.", charts),
         stage("sample", "Validate the earnings list", "Check the data and compare against last week without reranking.", sample),
         stage("games", "Review gameplay evidence", f"Verify {count} games and review {count * 3} transcripts. Flag missing evidence.", games),
-        stage("trends", "Check emerging formats", "Compare recent Roblox, TikTok and YouTube signals.", trends),
-        stage("synthesis", "Compare mechanics and ideas", "Weigh the evidence and narrow a wider pool to five distinct tests.", synthesis),
-        stage("brief", "Prepare five proposals", "Describe the smallest playable versions and how to evaluate them.", brief)]
+        stage("trends", "Collect format evidence", "Check Roblox, TikTok, YouTube Shorts and Instagram Reels separately.", trends),
+        stage("synthesis", "Test the principles", "Check independent evidence, apply it to one framework, then select a presentation.", synthesis),
+        stage("brief", "Recommend one game", "One original prototype with a specific test and a clear reason to reconsider.", brief)]

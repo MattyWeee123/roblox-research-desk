@@ -43,6 +43,13 @@ class WorkflowTests(TestCase):
         return tracker.state(self.data, self.rid)["run"]
 
     def mark(self, key, status="done", **kw):
+        if status == "done" and key.startswith("trend."):
+            kw.update(source="https://example.com/source", note="Synthetic platform coverage")
+        if key == "principles" and status == "done":
+            kw["readings"] = [dict(principle="Fixture", criteria="Check", exclusions="None",
+                                   alternative="Other", test="Trial", readings=[
+                                       dict(reviewer=x, support={}, contrary={}, unknown=list(range(1, 51)))
+                                       for x in ("A", "B")])]
         tracker.mark(self.data, self.rid, key, status, **kw)
 
     def assert_coverage(self, transcripts, covered):
@@ -100,6 +107,40 @@ class WorkflowTests(TestCase):
                     desk.collect_run(self.data, self.rid)
                 self.assertEqual(tracker.read(self.data, self.rid), run)
         self.collect.assert_called_once()
+
+    def test_upgrade_reuses_receipts_and_preserves_the_original(self):
+        self.check_game(1)
+        original = tracker.read(self.data, self.rid)
+        del original["workflow"]
+        original["finished"] = tracker.now()
+        tracker.save(self.data, original)
+        rid = tracker.create(self.data)
+        self.assertNotEqual(self.rid, rid)
+        self.assertEqual(tracker.create(self.data), rid)
+        self.assertEqual(tracker.read(self.data, self.rid), original)
+        self.assertEqual(desk.collect_run(self.data, rid), original["queue"])
+        tasks = tracker.tasks(tracker.read(self.data, rid))
+        self.assertEqual(tasks["g1.v3"]["status"], "done")
+        for key in ("g1.note", "g2.verify", "trend.instagram", "principles", "proposal"):
+            self.assertEqual(tasks[key]["status"], "pending")
+        self.collect.assert_called_once()
+
+    def test_cannot_mark_bare_trend_or_principle_done(self):
+        with self.assertRaisesRegex(ValueError, "trend source"):
+            tracker.mark(self.data, self.rid, "trend.instagram", "done")
+        with tracker.edit(self.data, self.rid) as run:
+            for task in run["stages"][2]["tasks"]:
+                task["status"] = "skipped" if tracker.VIDEO.fullmatch(task["id"]) else "done"
+        self.mark("audit")
+        with self.assertRaisesRegex(ValueError, "nonempty"):
+            tracker.mark(self.data, self.rid, "principles", "done")
+        self.mark("principles")
+        self.mark("framework")
+        self.mark("apply")
+        with self.assertRaisesRegex(ValueError, "trend.instagram"):
+            self.mark("format")
+        with self.assertRaisesRegex(ValueError, "format"):
+            self.mark("proposal")
 
     def test_concurrent_workers_and_complete_run(self):
         with ThreadPoolExecutor(max_workers=6) as pool:

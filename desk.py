@@ -137,6 +137,10 @@ def parser():
     commands.add_parser("status").add_argument("run", nargs="?")
     commands.add_parser("queue").add_argument("run")
     commands.add_parser("sources").add_argument("run")
+    sub = commands.add_parser("principles", help="Compare independent evidence supplied as JSON on stdin")
+    sub.add_argument("run")
+    sub.add_argument("--worker", default="Coordinator")
+    sub.add_argument("--preview", action="store_true", help="Analyze without recording a checkpoint")
     sub = commands.add_parser("mark")
     sub.add_argument("run")
     sub.add_argument("task")
@@ -179,6 +183,19 @@ def execute(args):
         show_status(data, args.run)
     elif args.command == "sources":
         print(source_index(data, args.run))
+    elif args.command == "principles":
+        import evidence
+        readings = evidence.read(sys.stdin)
+        if args.preview:
+            run = tracker.read(data, args.run)
+            if not run["queue"]:
+                raise ValueError("Collect a verified chart first.")
+            tracker.validate_earnings(data, run["queue"], run["date"])
+            tracker.validate_review_tasks(run)
+            results = evidence.analyze(run, readings)
+        else:
+            results = tracker.mark(data, args.run, "principles", "done", worker=args.worker, readings=readings)
+        print(json.dumps(results, ensure_ascii=False, indent=2))
     elif args.command == "queue":
         queue = tracker.read(data, args.run)["queue"]
         if not queue:

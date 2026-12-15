@@ -1,10 +1,10 @@
 # Roblox Research Desk
 
-Ask Codex to **do market research** in this repository. The [operator instructions](AGENTS.md) guide one weekly study from all 50 games in the worldwide Top Earning list to five original game proposals. A read-only local dashboard shows each worker, source review, blocker and estimated time remaining.
+Ask Codex to **do market research** in this repository. The [operator instructions](AGENTS.md) guide one weekly study from all 50 games in the worldwide Top Earning list to one original game recommendation. A read-only local dashboard shows each worker, source review, blocker and estimated time remaining.
 
 ## Open the desk
 
-Use macOS or Linux with Python 3.9+, time zone data and curl. No package installation, API keys or public web server are required.
+Use macOS or Linux with Python 3.9+, time zone data and curl. The core workflow uses the standard library and a local server. The optional paid social data adapter needs an API key.
 
 - **In Codex** open this project and say “Do market research.” The agent starts the dashboard and continues through the research brief. Say “Show research progress” to inspect an existing run.
 - **On a Mac** double-click [Open Dashboard.command](Open%20Dashboard.command) to view current or previous runs. This does not start research.
@@ -17,7 +17,7 @@ python3 desk.py status         # Show the latest checkpoint for each task
 python3 desk.py sources RUN    # Print the dated source index, including gaps
 ```
 
-The Python collector handles the chart screen. **Codex and its workers handle video research, trends and proposals.** Running the start command by itself leaves the queue waiting for the agent. To schedule a study in another workspace, point a weekly Codex automation at this checkout and have it follow AGENTS.md. The schedule is separate from Git. Keep the local machine available for scheduled work.
+The Python collector handles the chart screen. **Codex and its workers handle video research, trend verification and the final proposal.** Running the start command by itself leaves the queue waiting for the agent. To schedule a study in another workspace, point a weekly Codex automation at this checkout and have it follow AGENTS.md. The schedule is separate from Git. Keep the local machine available for scheduled work.
 
 ## What the dashboard shows
 
@@ -28,9 +28,9 @@ The desk refreshes every two seconds. Expand a stage to see task IDs, descriptio
 | Collect Top Earning | 1 | Worldwide, all ages and devices, ranks 1–50 |
 | Validate the earnings list | 3 | Verify 50 distinct games, compare against last week and preserve rank order |
 | Review gameplay evidence | 250 | One identity check, three video slots and one short note per game |
-| Check emerging formats | 3 | Roblox, TikTok and YouTube signals |
-| Compare mechanics and ideas | 4 | Evidence audit, patterns, wider concept pool and ranking |
-| Prepare five proposals | 7 | Five hypotheses, an evaluation plan and a dated brief |
+| Collect format evidence | 4 | Roblox context, TikTok, YouTube Shorts and Instagram Reels |
+| Test the principles | 5 | Audit, independent readings, framework, application and presentation |
+| Recommend one game | 3 | One prototype, one test plan and a dated brief |
 
 Percentages count completed checkpoints equally. A skipped source leaves the study **partial** and progress below 100%. Track both games with three reviews out of 50 and individual transcripts out of 150. Each review needs a distinct video, a timestamped YouTube link and a note recording the creator and upload date or age. Work between checkpoints is visible through agent updates. A warning appears after five minutes without a running update.
 
@@ -44,9 +44,15 @@ The collector takes ranks 1–50 directly from [Top Earning](https://www.roblox.
 
 For optional questions about presentation, use `python3 screen.py --context trending` or `--context new`. A `--context popular` reading can help with audience context. Establish longevity only from repeated dated observations. These lookups leave the earnings queue untouched.
 
+## How the recommendation is made
+
+Read [the decision procedure](METHOD.md). Reviewers first extract player decisions and falsifiable principles. The lead fixes criteria before two independent readings of each rank. `python3 desk.py principles RUN --worker NAME` takes JSON on stdin, counts each game once per principle and exposes unknowns and disputes. Use `--preview` for a read-only comparison. The checker has no language model and cannot infer meaning from a timestamp. The lead maps the supported principles to one framework and verifies the presentation against real clips.
+
+`python3 public_feed.py` reads a free, unfiltered vendor sample. It supplies leads only. `python3 social.py --formats` previews the optional Virlo queries offline. `--input FILE` processes provider exports offline. Only an explicitly authorized `--live` call with VIRLO_API_KEY can spend credits. Report platform gaps separately. Content research across three platforms leaves distribution organic on TikTok only.
+
 ## Recovery and privacy
 
-- **Reopen or resume** with `python3 desk.py start`. It reuses today's run, including completed work. Inspect `python3 desk.py status RUN` and `python3 desk.py queue RUN`, replacing RUN with the ID. Older runs remain accessible by ID.
+- **Reopen or resume** with `python3 desk.py start`. It reuses today's run, including completed work. Inspect `python3 desk.py status RUN` and `python3 desk.py queue RUN`, replacing RUN with the ID. After a workflow revision the next start preserves the old run by ID, reuses verified same-day chart and video receipts, and reopens loop analysis under the new procedure.
 - **Busy port**. Use `python3 desk.py view --port 8766` or pass the same port to start. To keep the server attached to a terminal, use `python3 desk.py serve` on a free port and stop with Ctrl+C.
 - **Collection failure**. Read the specific error and try again. Use `python3 desk.py start --fresh` to recover from invalid same-day data before a shortlist is locked. Investigate changed chart definitions before comparing weeks. Public endpoints can change.
 - **Interrupted worker**. Confirm it stopped. Reclaim the task with `python3 desk.py mark RUN TASK running --worker NAME --takeover --note 'Previous worker disconnected'`. Other workers can continue independently. [AGENTS.md](AGENTS.md) covers retries and missing evidence.
