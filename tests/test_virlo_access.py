@@ -68,7 +68,10 @@ class AccessTests(unittest.TestCase):
     def test_plans_never_read_key(self):
         with redirect_stdout(StringIO()):
             social.main([])
+            social.main(["--formats-only"])
             topic_trends.main([])
+            topic_trends.main(["--today"])
+            topic_trends.main(["--check-format", "cue"])
         self.local.assert_not_called()
         self.net.assert_not_called()
         self.local.return_value = self.token
@@ -97,6 +100,32 @@ class WeeklyBudgetTests(unittest.TestCase):
             self.assertEqual(tool.main(["--live", *args]), status)
         self.assertNotIn(self.key, out.getvalue())
         return json.loads(out.getvalue())
+
+    def test_format_first_week(self):
+        replies = [{"data":[]}] + [{"data":{"videos":[]}} for _ in range(3)]
+        with patch.object(social, "request", side_effect=replies) as search, \
+             patch.object(topic_trends, "fetch", return_value={"data":[]}) as fetch:
+            self.cli(social, "--formats-only")
+            search.assert_called_once_with(self.key)
+            self.cli(social, "--formats-only", status=2)
+            self.cli(social, "--formats", status=2)
+            self.cli(topic_trends, "--today")
+            fetch.assert_called_once()
+            self.assertIn("/v1/topic-trends/today?", fetch.call_args.args[1])
+            self.cli(topic_trends, "--check-format", "one cue|alternative")
+            self.assertEqual(search.call_count, 4)
+            for call in search.call_args_list[1:]:
+                self.assertEqual(call.args[1]["topics"], ["Roblox", "one cue|alternative"])
+            self.cli(topic_trends, "--check", "another", status=2)
+            self.cli(social, "--platform", "tiktok", status=2)
+        self.assertEqual(json.loads((self.folder / "2026-12-14.json").read_text()),
+                         {"formats":25, "topics":25, "subject":15})
+
+    def test_legacy_spend_still_counts(self):
+        (self.folder / "2026-12-14.json").write_text('{"topics":50,"subject":15}')
+        self.cli(social, "--formats-only", status=2)
+        self.cli(topic_trends, "--check-format", "demo", status=2)
+        self.network.assert_not_called()
 
     def test_whole_week_and_repeated_stages(self):
         with patch.object(topic_trends, "fetch", return_value={"data":[]}) as fetch, \

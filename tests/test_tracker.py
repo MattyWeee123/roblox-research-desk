@@ -8,8 +8,23 @@ from unittest import TestCase
 from unittest.mock import patch
 
 import desk
+import format_evidence
 from screen import collect as collect_snapshot
 import tracker
+
+
+def example_review(verified=False):
+    clips = []
+    if verified:
+        for n in (1, 2):
+            def post(m):
+                return dict(url=f"https://www.tiktok.com/@test{n}/video/{n}{m}", creator=f"test{n}",
+                            organic=True, age_hours=24, similar_length=True, views=m*100)
+            clips.append(dict(post(3), date=tracker.local_day(), matches=True, original=True, roblox=True,
+                              filter="exact", controls=[post(1), post(2)]))
+    return dict(name="Example", as_of=tracker.local_day(), source="https://example.com/format",
+                constant="Unchanged", swap="Variable", hook="Scene", action="Input", payoff="Result",
+                creators_7d=12, creators_prev_7d=5, clips=clips)
 
 
 def fake_collect(history, callback, *, reuse):
@@ -47,6 +62,8 @@ class WorkflowTests(TestCase):
             kw.update(source="https://example.com/source", note="Synthetic platform coverage")
         if status == "done" and key in {"subject", "format"}:
             kw.setdefault("note", "unverified")
+        if status == "done" and key == "format" and tracker.tasks(self.view())["trend.formats"]["status"] == "done":
+            kw.setdefault("format_review", example_review())
         if status == "done" and key == "fit":
             kw.setdefault("note", "tool")
         if key == "principles" and status == "done":
@@ -131,7 +148,7 @@ class WorkflowTests(TestCase):
 
     def test_cannot_mark_bare_trend_or_principle_done(self):
         with self.assertRaisesRegex(ValueError, "trend source"):
-            tracker.mark(self.data, self.rid, "trend.instagram", "done")
+            tracker.mark(self.data, self.rid, "trend.formats", "done")
         with tracker.edit(self.data, self.rid) as run:
             for task in run["stages"][2]["tasks"]:
                 task["status"] = "skipped" if tracker.VIDEO.fullmatch(task["id"]) else "done"
@@ -140,22 +157,26 @@ class WorkflowTests(TestCase):
             tracker.mark(self.data, self.rid, "principles", "done")
         self.mark("principles")
         self.mark("framework")
-        self.mark("apply")
+        with self.assertRaisesRegex(ValueError, "format"):
+            self.mark("apply")
         with self.assertRaisesRegex(ValueError, "trend.instagram"):
-            self.mark("subject")
-        for key in ("trend.roblox", "trend.tiktok", "trend.youtube"):
+            self.mark("format")
+        for key in ("trend.formats", "trend.topics", "trend.roblox", "trend.tiktok", "trend.youtube"):
             self.mark(key)
         self.mark("trend.instagram", "skipped", note="No public evidence")
-        with self.assertRaisesRegex(ValueError, "subject"):
-            self.mark("format")
+        with self.assertRaisesRegex(ValueError, "format"):
+            self.mark("subject")
+        with self.assertRaisesRegex(ValueError, "desk.py format"):
+            tracker.mark(self.data, self.rid, "format", "done", note="verified", source="https://example.com")
+        self.mark("format", note="unverified")
         with self.assertRaisesRegex(ValueError, "public source"):
             self.mark("subject", note="verified")
         self.mark("subject", note="verified", source="https://example.com/subject")
         with self.assertRaisesRegex(ValueError, "locked"):
             self.mark("trend.instagram", "running")
-        with self.assertRaisesRegex(ValueError, "format"):
+        with self.assertRaisesRegex(ValueError, "apply"):
             self.mark("fit")
-        self.mark("format", note="unverified")
+        self.mark("apply")
         with self.assertRaisesRegex(ValueError, "fit"):
             self.mark("proposal")
         with self.assertRaisesRegex(ValueError, "verified subject"):
@@ -163,17 +184,18 @@ class WorkflowTests(TestCase):
         self.mark("fit")
         index = desk.source_index(self.data, self.rid)
         self.assertIn("https://example.com/subject) | done | verified", index)
-        self.assertIn("clip structure | done | unverified", index)
+        self.assertIn("clip structure](https://example.com/format) | done | unverified", index)
         self.assertIn("skipped | No public evidence", index)
 
     def test_fit_requires_one_supported_decision(self):
         with tracker.edit(self.data, self.rid) as run:
             for task in tracker.tasks(run).values():
-                if task["id"] == "subject":
+                if task["id"] == "format":
                     break
                 task["status"] = "done"
-        for key in ("subject", "format"):
-            self.mark(key, note="verified", source="https://example.com/" + key)
+        self.mark("format", format_review=example_review(verified=True))
+        self.mark("subject", note="verified", source="https://example.com/topic")
+        self.mark("apply")
         with self.assertRaisesRegex(ValueError, "exactly one"):
             self.mark("fit", note="tool and counter")
         for key in ("routing", "counter"):
@@ -184,15 +206,78 @@ class WorkflowTests(TestCase):
             with tracker.edit(self.data, self.rid) as run:
                 tracker.tasks(run)["fit"]["status"] = "pending"
 
+    def test_format_without_topic_and_private_mapping(self):
+        import io, json
+        with tracker.edit(self.data, self.rid) as run:
+            for task in tracker.tasks(run).values():
+                if task["id"] == "format":
+                    break
+                task["status"] = "skipped" if tracker.VIDEO.fullmatch(task["id"]) else "done"
+        self.mark("format", "running", worker="Lead")
+        review = example_review(verified=True)
+        review["action"] = "Internal idea kept out of history"
+        args = ["--data-dir", str(self.data), "format", self.rid, "--worker", "Lead"]
+        for preview in (True, False):
+            with patch("sys.stdin", io.StringIO(json.dumps(review))), patch("builtins.print") as output:
+                desk.execute(desk.parser().parse_args(args + (["--preview"] if preview else [])))
+                result = json.loads(output.call_args.args[0])
+                self.assertEqual(result["status"], "verified")
+                self.assertEqual(result["examples"][0]["ratio"], 2)
+                task = tracker.tasks(self.view())["format"]
+                self.assertEqual(task["status"], "running" if preview else "done")
+        self.assertEqual(task["receipt"]["above_baseline"], 2)
+        self.mark("subject", note="unverified")
+        self.mark("apply")
+        self.mark("fit", note="tool")
+        self.assertNotIn(review["action"], str(self.view()))
+        index = desk.source_index(self.data, self.rid)
+        self.assertIn("2/2 clips above baseline", index)
+        self.assertIn(review["clips"][0]["url"], index)
+
+    def test_unverified_format_and_conservative_controls(self):
+        for key in ("trend.formats", "trend.topics", "trend.tiktok", "trend.youtube"):
+            self.mark(key)
+        run = self.view()
+        for edit in ({"creator":"@Test1"}, {"organic":False}, {"original":False}, {"roblox":False},
+                     {"filter":"widened"}, {"filter":"unverifiable"}, {"matches":False}, {"age_hours":22},
+                     {"views":120}, {"controls":[]}, {"date":"2020-02-01"},
+                     {"url":"https://www.tiktok.com/@test1/video/199"}):
+            with self.subTest(edit=edit):
+                review = example_review(True)
+                review["clips"][1].update(edit)
+                self.assertEqual(format_evidence.analyze(run, review)["status"], "unverified")
+        for edit in ({"creator":"other"}, {"organic":False}, {"similar_length":False},
+                     {"url":"https://www.tiktok.com/@unrelated/video/110"},
+                     {"url":"https://youtube.com/shorts/abcdefghijk"}, {"views":0}):
+            review = example_review(True)
+            for control in review["clips"][1]["controls"]:
+                control.update(edit)
+            self.assertEqual(format_evidence.analyze(run, review)["status"], "unverified")
+        for edit in ({"creators_prev_7d":12}, {"creators_7d":None}, {"as_of":"2021-05-05"}):
+            test = dict(example_review(True), **edit)
+            self.assertEqual(format_evidence.analyze(run, test)["status"], "unverified")
+        with self.assertRaisesRegex(ValueError, "payoff"):
+            format_evidence.analyze(run, dict(example_review(True), payoff=""))
+
+    def test_format_search_order_and_missing_data(self):
+        self.mark("trend.roblox")
+        with self.assertRaisesRegex(ValueError, "trend.formats"):
+            self.mark("trend.tiktok", "running")
+        self.mark("trend.formats", "skipped", note="No recipe from paid or public sources")
+        self.mark("trend.topics", "skipped", note="No current topic")
+        self.mark("trend.tiktok")
+        with self.assertRaisesRegex(ValueError, "locked"):
+            self.mark("trend.formats", "running")
+
     def test_charts_alone_cannot_verify_a_topic_or_format(self):
         with tracker.edit(self.data, self.rid) as run:
             for task in tracker.tasks(run).values():
-                if task["id"] == "subject":
+                if task["id"] == "format":
                     break
                 task["status"] = "skipped" if task["id"].startswith("trend.") else "done"
             tracker.tasks(run)["trend.roblox"]["status"] = "done"
-        for key in ("subject", "format"):
-            with self.assertRaisesRegex(ValueError, "social evidence"):
+        for key in ("format", "subject"):
+            with self.assertRaisesRegex(ValueError, "desk.py format|social evidence"):
                 self.mark(key, note="verified", source="https://example.com/chart")
             self.mark(key, note="unverified")
 

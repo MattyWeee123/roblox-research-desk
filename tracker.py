@@ -18,7 +18,7 @@ VIDEO = re.compile(r"g[1-9][0-9]*\.v[1-3]")
 TERMINAL = {"done", "skipped"}
 STATES = TERMINAL | {"running", "waiting", "failed"}
 URL_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be"}
-WORKFLOW = "one-prototype-v3"
+WORKFLOW = "format-first-v4"
 
 
 def now():
@@ -98,7 +98,7 @@ def create(data, label=None):
                     previous = candidate
         start = datetime.now(timezone.utc)
         rid = start.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(2)
-        label = label or start.astimezone(LOCAL).strftime("Top Earning · %b %d · One prototype")
+        label = label or start.astimezone(LOCAL).strftime("Top Earning · %b %d · Format first")
         run = dict(id=rid, method=METHOD, workflow=WORKFLOW, date=local_day(), label=label, started=now(), finished=None,
                    events=[], stages=plan(), queue=None, report=False)
         event(run, None, "running", "Research run created", "Coordinator")
@@ -163,6 +163,12 @@ def prerequisites(run, key):
         game, kind = key.split(".")
         return [] if kind == "verify" else (
             [game + ".verify"] + ([f"{game}.v{i}" for i in range(1, 4)] if kind == "note" else []))
+    if stage_id == "trends" and any(t["id"] == "trend.formats" for t in stages[3]["tasks"]):
+        if key in {"trend.formats", "trend.roblox"}:
+            return []
+        if key == "trend.topics":
+            return ["trend.formats"]
+        return ["trend.formats", "trend.topics"]
     if stage_id == "synthesis":
         before = [t["id"] for t in stages[2]["tasks"]]
         order = [t["id"] for t in stages[4]["tasks"]]
@@ -207,7 +213,8 @@ def validate_review_tasks(run):
 
 
 def mark(data, rid, key, status, *, worker="Coordinator", note="", source=None,
-         recovery="", machine=False, selection=None, report=None, takeover=False, readings=None):
+         recovery="", machine=False, selection=None, report=None, takeover=False, readings=None,
+         format_review=None):
     if status not in STATES:
         raise ValueError("Unknown task status")
     note, worker, recovery = note.strip(), worker.strip(), recovery.strip()
@@ -242,7 +249,11 @@ def mark(data, rid, key, status, *, worker="Coordinator", note="", source=None,
             if t["status"] == "skipped":
                 dependent = key.split(".")[0] + ".note"
                 if key.startswith("trend."):
-                    dependent = next(k for k in ("subject", "format", "audit") if k in all_tasks)
+                    dependent = next((k for k in all_tasks if k in {"subject", "format"}), "audit")
+                    if "trend.formats" in all_tasks:
+                        for other in run["stages"][3]["tasks"]:
+                            if other["status"] != "pending" and key in prerequisites(run, other["id"]):
+                                raise ValueError("Evidence is locked after downstream reviews start.")
                 if all_tasks[dependent]["status"] != "pending":
                     raise ValueError(f"Evidence is locked after {dependent} starts.")
             missing = [k for k in prerequisites(run, key) if all_tasks[k]["status"] not in TERMINAL]
@@ -250,6 +261,15 @@ def mark(data, rid, key, status, *, worker="Coordinator", note="", source=None,
                 raise ValueError("Resolve first: " + ", ".join(missing))
             if status == "done" and key.startswith("trend.") and (not source or not note):
                 raise ValueError("Link a public trend source and document coverage, or mark missing evidence skipped.")
+            if key == "format" and status == "done" and "trend.formats" in all_tasks:
+                if format_review is None:
+                    if note != "unverified" or all_tasks["trend.formats"]["status"] == "done":
+                        raise ValueError("Use desk.py format with the observed format and evidence.")
+                else:
+                    from format_evidence import analyze
+                    results = analyze(run, format_review)
+                    note, source = results["status"], results["source"]
+                    t["receipt"] = results["receipt"]
             if status == "done" and key in {"subject", "format"} and "subject" in all_tasks:
                 if note not in {"verified", "unverified"} or (note == "verified" and not source):
                     raise ValueError("Use --note verified with a public source, or --note unverified.")
@@ -324,6 +344,12 @@ def remaining(t, at):
 
 
 def stage_time(s):
+    if s["id"] == "trends" and any(t["id"] == "trend.formats" for t in s["tasks"]):
+        eta = {t["id"]: t["eta"] for t in s["tasks"]}
+        if None in eta.values():
+            return None
+        return max(eta["trend.roblox"], eta["trend.formats"] + eta["trend.topics"] +
+                   max(eta["trend." + p] for p in ("tiktok", "instagram", "youtube")))
     if any(t["eta"] is None for t in s["tasks"]):
         return None
     if s["id"] in {"games", "trends"}:

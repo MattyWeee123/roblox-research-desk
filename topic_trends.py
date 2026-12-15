@@ -1,7 +1,7 @@
-"""Discover subjects, then check a named subject against Roblox videos.
+"""Read topic context or look for a specific video format in Roblox clips.
 
 Offline plan by default. --input reads a Virlo response, a list of date-range
-responses, or (with --check) a mapping from platform to search response.
+responses, or (with --check-format or --check) platform-keyed search responses.
 Only --live spends credits. Only budget reservations are written to disk.
 
 https://dev.virlo.ai/docs/topic-trends
@@ -11,6 +11,7 @@ import argparse
 from datetime import date, datetime, timedelta, timezone
 import http.client
 import json
+import re
 import virlo_access
 from pathlib import Path
 from urllib.parse import urlencode
@@ -85,7 +86,7 @@ def topic(item, group, dates, now):
                 flags=flags, examples=examples)
 
 
-def digest(docs, region, dates, now):
+def digest(docs, region, dates, now, *, today=False):
     topics, seen, flags, returned = [], set(), set(), set()
     for doc in docs:
         if not isinstance(doc["data"], list):
@@ -94,11 +95,16 @@ def digest(docs, region, dates, now):
         for group in doc["data"]:
             if group["region"] != region or not isinstance(group["trends"], list):
                 raise ValueError("Check region and list type")
-            day = date.fromisoformat(group["local_date"]).isoformat()
+            local_day = date.fromisoformat(group["local_date"])
+            day = local_day.isoformat()
             count += len(group["trends"])
             if day not in dates:
                 flags.add("outside_requested_dates")
-                continue
+                # /today can fall back during the 07:00 refresh. Keep that
+                # list as historical context without crediting today's date.
+                if not today or (date.fromisoformat(dates[0]) - local_day).days not in (1, 2):
+                    continue
+                flags.add("older_daily_list")
             returned.add(day)
             for item in group["trends"]:
                 row = topic(item, group, dates, now)
@@ -120,8 +126,35 @@ def digest(docs, region, dates, now):
                      "Verify dates, paid status, distinct creators and Roblox relevance separately.")
 
 
-def check(platform, now, doc):
+def filter_status(body, data):
+    """Check Virlo's plain-language filter receipt, not the clips' actual content."""
+    applied, rejected = data.get("applied"), data.get("not_applied")
+    if not all(isinstance(group, list) and all(isinstance(s, str) for s in group)
+               for group in (applied, rejected)):
+        return "unverifiable"
+    labels = [" ".join(label.casefold().split()) for label in applied]
+    if rejected or any("widened" in label for label in labels):
+        return "widened"
+    if body["platforms"][0] not in labels or "from " + body["posted_after"] not in labels:
+        return "unverifiable"
+    # "about: roblox + cue/alias" reports AND between ideas and OR within
+    # one idea. A "prefer:" label alone is a ranking hint, not a filter.
+    ideas = [idea.strip() for label in labels if label.startswith("about:")
+             for idea in label.removeprefix("about:").split("+")]
+    expected = {" ".join(cue.casefold().split()) for cue in body["topics"][1].split("|")}
+    if len(ideas) == 2 and "roblox" in ideas:
+        ideas.remove("roblox")
+        if {cue.strip() for cue in re.split(r"[/|]", ideas[0])} == expected:
+            return "exact"
+    return "unverifiable"
+
+
+def check(platform, now, doc, format_query=None):
     result = social.search(platform, now, 1, None, doc)
+    if format_query:
+        result["filter_status"] = filter_status(format_query, doc["data"])
+        if result["filter_status"] != "exact":
+            result["flags"].append("format_filter_not_confirmed")
     for clip, raw in zip(result["videos"], doc["data"]["videos"]):
         clip["primary_topic"] = (raw.get("intelligence") or {}).get("primary_topic")
     return result
@@ -134,16 +167,28 @@ def main(argv=None):
     mode.add_argument("--input", type=Path, help="Offline API response(s)")
     task = parser.add_mutually_exclusive_group()
     task.add_argument("--today", action="store_true", help="Latest regional list only")
+    task.add_argument("--check-format", type=str.strip, metavar="CUE",
+                      help="Check Roblox AND one format. Quote alternate phrases as 'cue|alias'.")
     task.add_argument("--check", type=str.strip, help="Check Roblox AND a named subject across three platforms")
     parser.add_argument("--region", choices=ZONES, default="global", help="Regional topic list")
     args = parser.parse_args(argv)
     now = datetime.now(timezone.utc)
     result = dict(mode="live" if args.live else "export" if args.input else "plan",
                   as_of=now.isoformat(), status="discovery_only")
-    if args.check is not None:
-        if not args.check or args.region != "global":
+    searching = args.check_format is not None or args.check is not None
+    if searching:
+        term = args.check
+        if args.check_format is not None:
+            cues = [cue.strip() for cue in args.check_format.split("|")]
+            if args.region != "global" or any(not cue or cue.casefold() == "roblox" for cue in cues):
+                parser.error("--check-format needs a distinct format cue and uses the global library")
+            term = "|".join(cues)
+            result.update(format_cue=term, filter_note=(
+                "Widened or unverifiable results are general leads only. An exact filter still "
+                "requires manual checks of the format, organic Roblox use and creator baselines."))
+        elif not args.check or args.region != "global":
             parser.error("--check needs a named subject and uses the global library")
-        queries = {p: dict(social.query(p, now), topics=["Roblox", args.check]) for p in social.PATHS}
+        queries = {p: dict(social.query(p, now), topics=["Roblox", term]) for p in social.PATHS}
         result.update(queries=queries, live_estimate_usd=.15,
                       note="One page per platform. Check applied filters, age and actual relevance. "
                            "An offline response does not establish which query was sent.")
@@ -156,32 +201,34 @@ def main(argv=None):
         print(json.dumps({"error": "Live access requires a Virlo key in Keychain or VIRLO_API_KEY."}))
         return 2
     if args.live:
-        error = virlo_access.reserve(key, "subject" if args.check else "topics",
-                                     5 * len(queries) if args.check else 25 * len(paths))
+        # Format and legacy subject searches share one weekly reservation.
+        error = virlo_access.reserve(key, "subject" if searching else "topics",
+                                     5 * len(queries) if searching else 25 * len(paths))
         if error:
             print(json.dumps({"error": error}))
             return 2
     if args.live or args.input:
         try:
             raw = json.loads(args.input.read_text(encoding="utf-8")) if args.input else None
-            if args.check:
+            if searching:
                 incomplete = False
                 for platform, body in queries.items():
+                    missing = {"filter_status": "unverifiable"} if args.check_format else {}
                     if incomplete and args.live:
-                        result[platform] = {"flags": ["not_requested_after_error"]}
+                        result[platform] = dict(missing, flags=["not_requested_after_error"])
                         continue
                     try:
                         doc = social.request(key, body) if args.live else raw[platform]
-                        result[platform] = check(platform, now, doc)
+                        result[platform] = check(platform, now, doc, body if args.check_format else None)
                     except social.ERRORS:
                         incomplete = True
-                        result[platform] = {"flags": ["missing_or_failed_response"]}
+                        result[platform] = dict(missing, flags=["missing_or_failed_response"])
                 if incomplete:
                     result["status"] = "incomplete"
             else:
                 docs = [fetch(key, path) for path in paths] if args.live else (
                     raw if isinstance(raw, list) else [raw])
-                result.update(digest(docs, args.region, dates, now))
+                result.update(digest(docs, args.region, dates, now, today=args.today))
         except social.ERRORS:
             print(json.dumps({"error": "Response failed or invalid. No retries. Check coverage and billing."}))
             return 1

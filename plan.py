@@ -39,17 +39,19 @@ def plan(queue=None):
         games.append(task(f"g{n}.note", f"{name} · Core loop",
                           "Trace action, feedback, retained change and next decision. Name a general design principle, scope and competing explanation in the working notes.", 30))
     trends = [
+        task("trend.formats", "Discover repeatable formats", "Start with Virlo Content Trends. Check the recipe, creator growth and examples. Shortlist formats a player can perform on a phone.", 140),
+        task("trend.topics", "Today's topics", "Check the daily list for an optional theme. A missing topic does not rule out a format.", 45),
         task("trend.roblox", "Roblox context", "Check Top Trending and Up-and-Coming for emerging subjects. Keep earnings ranks fixed.", 65),
-        task("trend.tiktok", "TikTok", "Check the subject in dated Roblox TikToks. Verify independent organic clips and comparable views.", 120),
-        task("trend.youtube", "YouTube Shorts", "Check the subject in dated Roblox Shorts. Verify independent creators and comparable views.", 120),
-        task("trend.instagram", "Instagram Reels", "Check the subject in dated Roblox Reels. Check creator baselines and cross-posts.", 120)]
+        task("trend.tiktok", "TikTok", "Check the format in dated organic Roblox TikToks, including misses. Compare each creator's usual views.", 120),
+        task("trend.youtube", "YouTube Shorts", "Verify the same format in actual Roblox Shorts. Check independence, age and creator baselines.", 120),
+        task("trend.instagram", "Instagram Reels", "Check Roblox Reels against the format and each creator's baseline. Exclude cross-posts.", 120)]
     synthesis = [
         task("audit", "Check the 50 loops", "Audit source independence. Define each transferable principle, exclusions and a falsifiable test before counting.", 80),
         task("principles", "Check transferable principles", "Two separate readings per principle across all games. Count agreements, conflicts, unknowns and genre coverage.", 300),
         task("framework", "Scope the solo progression loop", "Show one phone action, a visible change to a saved project, a tool choice and an immediate retry. Keep the change in view.", 90),
-        task("apply", "Apply the principles", "Map each supported principle to a decision and observable player behavior. Explain exclusions and scope limits.", 80),
-        task("subject", "Check the trending subject", "Name the meme, event or challenge. Check momentum and uptake by independent Roblox creators. Report verified or unverified.", 90),
-        task("format", "Verify the clip structure", "Compare creator baselines by platform. Show how the opening and payoff match real gameplay. Flag weak evidence separately.", 90),
+        task("format", "Verify the clip structure", "Compare creator growth and Roblox performance. Explain the hook, real player input, visible payoff and what can change.", 90),
+        task("subject", "Check the optional topic", "Verify current Roblox adoption separately. Keep the format if the topic fails.", 60),
+        task("apply", "Turn the format into play", "Map the hook to the first frame, the tension to a player action and the payoff to a saved change. Apply the supported principles.", 95),
         task("fit", "Test the player's choice", "Sketch two endings. Keep the tool unless the verified promise needs routing or a tactical counter at comparable effort. Select one.", 70)]
     brief = [
         task("proposal", "One original game", "Give one playable loop, the first reward, the next choice, a truthful clip, purchase hypothesis, effort and risks.", 70),
@@ -59,6 +61,6 @@ def plan(queue=None):
         stage("charts", "Collect Top Earning", "Worldwide · All devices · Robux spent in the past seven days.", charts),
         stage("sample", "Validate the earnings list", "Check the data and compare against last week without reranking.", sample),
         stage("games", "Review gameplay evidence", f"Verify {count} games and review {count * 3} transcripts. Flag missing evidence.", games),
-        stage("trends", "Collect topic and format evidence", "Check Roblox, TikTok, YouTube Shorts and Instagram Reels separately.", trends),
-        stage("synthesis", "Test the principles", "Apply the evidence to active progression. Verify the subject and clip, then test which player decision they require.", synthesis),
+        stage("trends", "Find viral formats", "Find repeatable clips, then check Roblox adoption on TikTok, YouTube Shorts and Instagram Reels.", trends),
+        stage("synthesis", "Test the principles and format", "Confirm what players can recreate, then design the game around that moment.", synthesis),
         stage("brief", "Recommend one game", "One original prototype with a specific test and a clear reason to reconsider.", brief)]

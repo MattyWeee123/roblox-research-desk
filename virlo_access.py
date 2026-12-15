@@ -17,6 +17,7 @@ ACCOUNT = "weekly-market-research"
 SECURITY = "/usr/bin/security"
 LEDGER = Path(__file__).resolve().parent / ".desk" / "virlo"
 WEEKLY_LIMIT = 65
+STAGES = {"formats", "topics", "subject", "social", "bundle"}
 
 
 def from_keychain():
@@ -57,7 +58,7 @@ def balance(key):
 
 def reserve(key, stage, credits):
     """Before a live batch, reserve its maximum cost once. Never refund ambiguous failures."""
-    if (stage not in ("topics", "subject", "social") or type(credits) is not int
+    if (stage not in STAGES or type(credits) is not int
             or not 0 < credits <= WEEKLY_LIMIT):
         return "Invalid batch or over the weekly Virlo limit."
     try:
@@ -72,10 +73,11 @@ def reserve(key, stage, credits):
             path = LEDGER / f"{week}.json"
             used = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
             if not isinstance(used, dict) or any(
-                    k not in ("topics", "subject", "social") or type(v) is not int or v <= 0
+                    k not in STAGES or type(v) is not int or v <= 0
                     for k, v in used.items()):
                 raise ValueError()
-            if stage in used:
+            if (stage in used or ("bundle" in used and stage in {"formats", "social"})
+                    or (stage == "bundle" and {"formats", "social"}.intersection(used))):
                 return "This Virlo stage is already reserved this week. No paid retries."
             if sum(used.values()) + credits > WEEKLY_LIMIT:
                 return "Weekly Virlo limit reached. Use free sources."

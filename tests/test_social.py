@@ -20,6 +20,17 @@ def page(*videos, **changes):
     return {"data": dict(data, **changes)}
 
 
+def catalog(*items):
+    return dict(data=list(items), pagination=dict(has_next_page=False, total=len(items)),
+                meta=dict(updated_at=NOW.isoformat()))
+
+
+RECIPE = dict(id=12, name="Reveal", recipe="Reveal a result", constant_part="Fixed camera",
+              swapped_part="The object", lifecycle="rising", creators_7d=23, creators_prev_7d=14,
+              first_seen_on="2026-09-24", last_seen_on="2026-10-14", platforms={"tiktok": 28},
+              examples=[dict(CLIP, verified_fit=True)])
+
+
 class SocialTests(unittest.TestCase):
     def setUp(self):
         self.reserve = patch("virlo_access.reserve", return_value=None).start()
@@ -118,6 +129,107 @@ class SocialTests(unittest.TestCase):
         self.assertIn("unverified_format_fit", trend["examples"][1]["flags"])
         result = social.formats(doc, NOW + timedelta(hours=4))
         self.assertIn("stale_or_unknown_refresh", result["flags"])
+
+    def test_formats_only_plan_and_export_never_read_credentials(self):
+        with patch("virlo_access.credential", side_effect=AssertionError):
+            plan = self.cli("--formats-only")
+            self.assertEqual(plan["live_estimate_usd"], .25)
+            self.assertEqual(plan["format_query"], dict(method="GET", path="/v1/content-trends", pages=1))
+            self.assertEqual(plan["queries"], {})
+            self.assertEqual(plan["pages_per_platform"], 0)
+            for args in [("--platform", "youtube"), ("--pages", "2"), ("--formats",)]:
+                self.cli("--formats-only", "--live", *args, status=2)
+            raw = catalog(RECIPE)
+            for exported in (raw, {"formats": raw}):
+                with patch("social.Path.read_text", return_value=json.dumps(exported)):
+                    data = self.cli("--formats-only", "--input", "example")["formats"]
+                self.assertEqual(data["total"], 1)
+                self.assertIn("partial", data["warning"])
+                trend, = data["trends"]
+                for field in ("recipe", "swapped_part", "constant_part", "first_seen_on",
+                              "last_seen_on", "platforms", "creators_prev_7d", "creators_7d"):
+                    self.assertEqual(trend[field], RECIPE[field])
+                example, = trend["examples"]
+                self.assertEqual(example["creator"], "test")
+                self.assertIs(example["is_paid"], False)
+                self.assertIs(example["verified_fit"], True)
+                self.assertEqual(example["url"], "https://www.tiktok.com/@test/video/123")
+                self.assertEqual(example["creator_url"], "https://www.tiktok.com/@test")
+        self.network.assert_not_called()
+        self.reserve.assert_not_called()
+
+    def test_formats_only_reserves_one_get_even_if_more_pages(self):
+        reply = self.network.return_value.getresponse.return_value
+        reply.status = 200
+        doc = catalog(RECIPE)
+        doc["pagination"].update(has_next_page=True, total=3)
+        reply.read.return_value = json.dumps(doc).encode()
+        result = self.cli("--live", "--formats-only")
+        self.assertIn("pagination_incomplete_or_unknown", result["formats"]["flags"])
+        self.reserve.assert_called_once_with("fake-secret", "formats", 25)
+        self.network.assert_called_once_with("api.virlo.ai", timeout=25)
+        self.network.return_value.request.assert_called_once_with(
+            "GET", "/v1/content-trends",
+            headers={"Authorization": "Bearer fake-secret", "Content-Type": "application/json"})
+        self.network.return_value.close.assert_called_once_with()
+
+    def test_growth_leads_are_current_and_keep_all_recipes(self):
+        data = catalog(RECIPE, dict(RECIPE, id=13, creators_prev_7d=0),
+                       dict(RECIPE, id=14, lifecycle="fading"), dict(RECIPE, id=15, creators_7d=2))
+        result = social.formats(data, NOW)
+        self.assertEqual(result["growing_ids"], [12, 13])
+        self.assertEqual([t["creator_change"] for t in result["trends"]], [9, 23, 9, -12])
+        stale = social.formats(data, NOW + timedelta(hours=3))
+        self.assertFalse(stale["growing_ids"])
+        self.assertIsNone(stale["trends"][0]["creator_change"])
+
+    def test_legacy_bundle_and_denied_reservation(self):
+        self.reserve.return_value = "Unavailable"
+        self.cli("--formats", "--live", status=2)
+        self.cli("--formats-only", "--live", status=2)
+        self.cli("--live", status=2)
+        self.assertEqual(self.reserve.call_args_list, [
+            call("fake-secret", "bundle", 40), call("fake-secret", "formats", 25),
+            call("fake-secret", "social", 15)])
+        self.network.assert_not_called()
+
+    def test_formats_only_empty_invalid_duplicate_and_paid_flags(self):
+        self.assertIn("no_results", social.formats(catalog(), NOW)["flags"])
+        paid = dict(CLIP, is_paid=True, verified_fit=False, author=dict(username="@Test"))
+        row = dict(RECIPE, examples=[RECIPE["examples"][0], paid, None])
+        data = social.formats(catalog(row, row, None, dict(RECIPE, id=2, creators_7d=True)), NOW)
+        self.assertEqual(data["flags"], ["duplicate_format_removed", "incomplete_format"])
+        first, second = data["trends"]
+        self.assertIn("invalid_example", first["flags"])
+        self.assertIn("incomplete_metadata", second["flags"])
+        self.assertTrue({"duplicate", "repeated_creator", "paid_or_suspected", "unverified_format_fit"}
+                        .issubset(first["examples"][1]["flags"]))
+        with patch("social.Path.read_text", return_value=json.dumps({"formats": {"data": {}}})):
+            data = self.cli("--formats-only", "--input", "example", status=1)
+        self.assertEqual(data["formats"]["flags"], ["missing_or_failed_response"])
+
+    def test_creator_links_require_usable_handles_and_clips(self):
+        yt = dict(CLIP, platform="youtube", url="https://youtube.com/shorts/12345678901")
+        ig = dict(CLIP, platform="instagram", url="https://instagram.com/reel/short/")
+        examples = [dict(yt, author={"username": "@test"}), ig, dict(ig, author={"username": ".."}),
+                    dict(CLIP, author={"username": "another"}), dict(yt, url="https://example.com")]
+        clips = social.formats(catalog(dict(RECIPE, examples=examples)), NOW)["trends"][0]["examples"]
+        self.assertEqual(clips[0]["creator_url"], "https://www.youtube.com/@test")
+        self.assertEqual(clips[1]["creator_url"], "https://www.instagram.com/test/")
+        self.assertNotIn("creator_url", clips[2])
+        self.assertIn("creator_mismatch", clips[3]["flags"])
+        self.assertNotIn("creator_url", clips[4])
+
+    def test_formats_only_no_retry_or_secret_echo(self):
+        with patch("social.request", side_effect=OSError("fake-secret")) as api:
+            self.cli("--live", "--formats-only", status=1)
+            api.assert_called_once_with("fake-secret")
+        with patch("social.request", return_value=catalog(dict(RECIPE, recipe="fake-secret"))):
+            self.cli("--live", "--formats-only", status=2)
+        bad = catalog(dict(RECIPE, name="virlo_tkn_placeholder"))
+        with patch("social.Path.read_text", return_value=json.dumps(bad)):
+            report = self.cli("--formats-only", "--input", "example", status=2)
+            self.assertNotIn("virlo_tkn_", str(report))
 
     def test_provider_errors_and_key_are_never_printed(self):
         with patch("social.request", side_effect=OSError("fake-secret")):

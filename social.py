@@ -12,9 +12,17 @@ from pathlib import Path
 import re
 from urllib.parse import urlsplit
 
-PATHS = {"tiktok": r"/@[^/]+/video/\d+", "instagram": r"/reels?/[\w-]+",
+PATHS = {"tiktok": r"/@[\w.-]+/video/\d+", "instagram": r"/reels?/[\w-]+",
          "youtube": r"/shorts/[\w-]{11}"}
 WEEK = timedelta(days=7)
+CONTENT_PATH = "/v1/content-trends"
+FORMAT_FIELDS = (
+    "id", "name", "recipe", "constant_part", "swapped_part", "lifecycle",
+    "lifecycle_since", "spotted_on", "first_seen_on", "last_seen_on",
+    "creators_7d", "creators_prev_7d", "platforms", "videos_verified",
+    "is_sound_meme", "sound_title", "made_with_ai_tool", "tool_name",
+    "brand_safety", "effort",
+)
 
 
 def request(key, body=None):
@@ -24,7 +32,7 @@ def request(key, body=None):
     headers = {"Authorization": "Bearer " + key, "Content-Type": "application/json"}
     try:
         if body is None:
-            conn.request("GET", "/v1/content-trends", headers=headers)
+            conn.request("GET", CONTENT_PATH, headers=headers)
         else:
             conn.request("POST", "/v1/search/videos", json.dumps(body), headers)
         reply = conn.getresponse()
@@ -81,8 +89,9 @@ def video(v, platform, now, seen, example=False):
         flags.append("unverified_format_fit")
 
     creator = (v.get("author") or {}).get("username")
-    if not creator:
+    if not isinstance(creator, str) or not creator.strip().lstrip("@"):
         flags.append("unknown_creator")
+        creator = None
     if type(v.get("views")) is not int or v["views"] < 0:
         flags.append("unknown_views")
     info = v.get("intelligence") or {}
@@ -90,7 +99,7 @@ def video(v, platform, now, seen, example=False):
                 views=v.get("views"), likes=v.get("likes"), comments=v.get("comments"),
                 shares=v.get("shares"), duration=v.get("duration"),
                 hook=info.get("hook_type"), format=info.get("content_format"),
-                verified_fit=v.get("verified_fit"), flags=flags)
+                is_paid=v.get("is_paid"), verified_fit=v.get("verified_fit"), flags=flags)
 
 
 def search(platform, now, pages, key, fixture):
@@ -128,27 +137,84 @@ def search(platform, now, pages, key, fixture):
                 total_matches=total, pages_read=page + 1, videos=videos)
 
 
+def format_examples(examples, now, seen, issues):
+    clips, creators = [], set()
+    if not isinstance(examples, list):
+        return clips
+    for raw in examples:
+        try:
+            clip = video(raw, raw.get("platform"), now, seen, example=True)
+        except (ValueError, AttributeError, TypeError):
+            issues.add("invalid_example")
+            continue
+        platform, username = clip["platform"], clip["creator"]
+        if username:
+            handle = username.strip().lstrip("@")
+            identity = (platform, handle.casefold())
+            if identity in creators:
+                clip["flags"].append("repeated_creator")
+            creators.add(identity)
+            if clip["url"] and re.fullmatch(r"[\w.-]+", handle) and handle not in (".", ".."):
+                if platform == "instagram":
+                    clip["creator_url"] = f"https://www.instagram.com/{handle}/"
+                elif platform == "tiktok":
+                    clip["creator_url"] = clip["url"].split("/video/")[0]
+                    if clip["creator_url"].split("@")[-1].casefold() != identity[1]:
+                        clip["flags"].append("creator_mismatch")
+                elif username.startswith("@"):
+                    clip["creator_url"] = f"https://www.youtube.com/@{handle}"
+        clips.append(clip)
+    return clips
+
+
 def formats(doc, now):
-    flags, trends, seen = [], [], set()
+    """Keep the provider's order. A recipe match alone does not establish lift."""
+    if not isinstance(doc["data"], list):
+        raise ValueError("Expected a Content Trends list")
+    flags, trends, seen, ids = set(), [], set(), set()
     updated = (doc.get("meta") or {}).get("updated_at")
     stamp = parsed_time(updated)
     if not stamp or not timedelta(0) <= now - stamp <= timedelta(hours=2):
-        flags.append("stale_or_unknown_refresh")
-    if doc.get("pagination", {}).get("has_next_page") is not False:
-        flags.append("pagination_incomplete_or_unknown")
+        flags.add("stale_or_unknown_refresh")
+    pagination = doc.get("pagination") or {}
+    if (pagination.get("has_next_page") is not False or pagination.get("has_prev_page")
+            or pagination.get("total", len(doc["data"])) != len(doc["data"])):
+        flags.add("pagination_incomplete_or_unknown")
+    growing = []
     for item in doc["data"]:
-        fields = ("id", "name", "recipe", "lifecycle", "creators_7d", "creators_prev_7d")
-        row = {k: item.get(k) for k in fields}
-        row["examples"] = [video(v, v.get("platform"), now, seen, example=True)
-                           for v in item.get("examples", [])]
-        if (not row["examples"] or any(row[k] is None for k in fields)
-                or any(type(row[k]) is not int or row[k] < 0 for k in fields[-2:])):
-            flags.append("incomplete_format")
+        if not isinstance(item, dict) or type(item.get("id")) is not int:
+            flags.add("incomplete_format")
+            continue
+        if item["id"] in ids:
+            flags.add("duplicate_format_removed")
+            continue
+        ids.add(item["id"])
+        row = {k: item.get(k) for k in FORMAT_FIELDS}
+        issues = set()
+        counts_ok = all(type(row[k]) is int and row[k] >= 0
+                        for k in ("creators_7d", "creators_prev_7d"))
+        if (not all(isinstance(row[k], str) and row[k].strip() for k in ("name", "recipe"))
+                or row["lifecycle"] not in ("new", "rising", "peaking", "fading", "archived")
+                or not counts_ok):
+            issues.add("incomplete_metadata")
+        row["creator_change"] = (row["creators_7d"] - row["creators_prev_7d"]
+                                 if counts_ok and "stale_or_unknown_refresh" not in flags else None)
+        row["examples"] = format_examples(item.get("examples"), now, seen, issues)
+        if not row["examples"]:
+            issues.add("no_examples")
+        if issues:
+            flags.add("incomplete_format")
+        if (not issues and row["lifecycle"] in ("new", "rising", "peaking")
+                and (row["creator_change"] or 0) > 0):
+            growing.append(row["id"])
+        row["flags"] = sorted(issues)
         trends.append(row)
     if not trends:
-        flags.append("no_results")
-    return dict(scope="global", updated_at=updated, flags=sorted(set(flags)), trends=trends,
-                warning="Discovery may lag about four days. Recent daily counts are partial.")
+        flags.add("no_results")
+    return dict(scope="global", updated_at=updated, total=pagination.get("total"), growing_ids=growing,
+                flags=sorted(flags), trends=trends,
+                warning="Discovery may lag about four days. The last seven daily counts are partial. "
+                        "Compare creators_7d with creators_prev_7d. Verify Roblox adoption separately.")
 
 
 ERRORS = (ValueError, OSError, http.client.HTTPException, TypeError, KeyError, AttributeError)
@@ -161,20 +227,31 @@ def main(argv=None):
     mode.add_argument("--input", type=Path, help="Offline provider response or bundle keyed by platform")
     parser.add_argument("--platform", choices=PATHS)
     parser.add_argument("--pages", type=int, default=1, help="Live pages per platform, 1 to 40")
-    parser.add_argument("--formats", action="store_true", help="Include one global format list")
+    parser.add_argument("--formats", action="store_true", help="Include one format list with video searches")
+    parser.add_argument("--formats-only", action="store_true",
+                        help="One Content Trends list, no video searches (25 credits if live)")
     args = parser.parse_args(argv)
+    if args.formats_only and (args.formats or args.platform or args.pages != 1):
+        print(json.dumps({"error": "Use --formats-only without --formats, --platform or extra pages."}))
+        return 2
     if not 1 <= args.pages <= 40:
         print(json.dumps({"error": "Use 1 to 40 pages per platform."}))
         return 2
     now = datetime.now(timezone.utc)
     platforms = [args.platform] if args.platform else list(PATHS)
+    if args.formats_only:
+        platforms = []
+    include_formats = args.formats_only or args.formats
+    credits = 5 * args.pages * len(platforms) + 25 * include_formats
     mode = "live" if args.live else "fixture" if args.input else "plan"
     result = dict(mode=mode, as_of=now.isoformat(), start=(now - WEEK).isoformat(),
-                  queries={p: query(p, now) for p in platforms}, pages_per_platform=args.pages,
-                  global_formats=args.formats,
-                  live_estimate_usd=(5 * args.pages * len(platforms) + 25 * args.formats) / 100,
+                  queries={p: query(p, now) for p in platforms},
+                  pages_per_platform=args.pages if platforms else 0,
+                  global_formats=include_formats, live_estimate_usd=credits / 100,
                   warning="Discovery only. Check topic, format, sponsorship, reposts and creator "
                           "baselines independently. Views cannot establish viewer age or game earnings.")
+    if include_formats:
+        result["format_query"] = {"method": "GET", "path": CONTENT_PATH, "pages": 1}
     if mode == "plan":
         print(json.dumps(result))
         return 0
@@ -184,7 +261,8 @@ def main(argv=None):
         print(json.dumps({"error": "Live access requires a Virlo key in Keychain or VIRLO_API_KEY."}))
         return 2
     if args.live:
-        error = virlo_access.reserve(key, "social", 5 * args.pages * len(platforms) + 25 * args.formats)
+        stage = "formats" if args.formats_only else "bundle" if args.formats else "social"
+        error = virlo_access.reserve(key, stage, credits)
         if error:
             print(json.dumps({"error": error}))
             return 2
@@ -194,7 +272,7 @@ def main(argv=None):
             bundle = json.loads(args.input.read_text(encoding="utf-8"))
             if "data" in bundle:
                 data = bundle["data"]
-                name = ("formats" if isinstance(data, list) else args.platform or
+                name = ("formats" if args.formats_only or isinstance(data, list) else args.platform or
                         (data["videos"] or [{}])[0].get("platform"))
                 bundle = {name: bundle}
             if not isinstance(bundle, dict):
@@ -203,7 +281,7 @@ def main(argv=None):
             print(json.dumps({"error": "Cannot read provider JSON."}))
             return 2
     failed = False
-    for name in platforms + (["formats"] if args.formats else []):
+    for name in platforms + (["formats"] if include_formats else []):
         if failed and args.live:
             result[name] = {"flags": ["not_requested_after_error"]}
             continue
@@ -216,7 +294,7 @@ def main(argv=None):
             result[name] = {"flags": ["missing_or_failed_response"]}
             failed = True
     output = json.dumps(result)
-    if key and key in output:
+    if "virlo_tkn_" in output.lower() or (key and key in output):
         print(json.dumps({"error": "Refusing to print a possible key."}))
         return 2
     print(output)

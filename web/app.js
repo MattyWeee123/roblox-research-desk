@@ -142,7 +142,7 @@ function renderOverview() {
   $("overall-bar").value = percent(run);
   const settled = jobs.filter(j => j.task.status === "done").length;
   const count = element("span", "", settled + " of " + jobs.length + " tasks");
-  count.title = "Completed tasks only. Gaps are excluded.";
+  count.title = "A completed check can still leave the evidence unverified.";
   const time = element("span");
   addTime(time, run);
   $("timing").replaceChildren(count, time);
@@ -154,6 +154,56 @@ function renderOverview() {
     col.append(element("dt", "", label), element("dd", "", Number.isFinite(value) ? value.toLocaleString() + (total ? "/" + total : "") : "—"));
     $("metrics").append(col);
   }
+}
+
+// Finishing a check and establishing evidence are separate outcomes.
+const evidenceLabels = new Map([
+  ["trend.formats", "Format search"], ["format", "Format on Roblox"],
+  ["subject", "Topic evidence"], ["fit", "Gameplay choice"]
+]);
+const choices = new Map([["tool", "Tools"], ["routing", "Routing"], ["counter", "Counter"]]);
+
+function verdict(task) {
+  if (task.status !== "done") return null;
+  if (task.id === "format" || task.id === "subject") {
+    return task.note === "verified" ? "Verified" : "Unverified";
+  }
+  if (task.id === "fit") return choices.get(task.note);
+  return null;
+}
+
+function renderEvidence() {
+  const group = $("evidence");
+  // Use the recorded tasks and order. Earlier runs may have no format search.
+  const checks = jobs.filter(job => evidenceLabels.has(job.task.id));
+  group.hidden = !checks.length;
+  group.replaceChildren(...checks.map(job => {
+    const {task} = job;
+    const result = verdict(task);
+    const tone = result === "Unverified" ? "partial" : stateOf(task);
+    const link = button(null, "evidence-link", () => jumpTo(job));
+    link.id = "evidence-" + job.key;
+    link.title = "Show task · " + task.title;
+    link.append(element("span", "", evidenceLabels.get(task.id)),
+      element("span", "state " + tone, result || statuses.get(stateOf(task))));
+    return link;
+  }));
+}
+
+function formatDetails(receipt) {
+  const info = element("div", "format-details");
+  if (receipt.name) info.append(element("strong", "", receipt.name));
+  const count = n => Number.isInteger(n) && n >= 0 ? n.toLocaleString() : "unknown";
+  info.append(element("p", "", "Format creators · " + count(receipt.creators_7d) +
+    " in the last 7 days · " + count(receipt.creators_prev_7d) + " in the previous 7 days"));
+  const matched = count(receipt.creator_count) + " independent Roblox " +
+    (receipt.creator_count === 1 ? "creator" : "creators");
+  const lift = receipt.compared > 0
+    ? count(receipt.above_baseline) + " of " + count(receipt.compared) +
+      (receipt.compared === 1 ? " clip" : " clips") + " above creator baseline"
+    : "No comparable clips";
+  info.append(element("p", "", join([matched, lift])));
+  return info;
 }
 
 function jumpTo(job) {
@@ -183,16 +233,19 @@ function renderIssues() {
 
 function renderTask(job) {
   const {task, key} = job;
+  const result = verdict(task);
   const row = element("article", "task " + stateOf(task));
   row.id = key;
   row.tabIndex = -1;
   const body = element("div");
   const heading = element("div", "task-heading");
   heading.append(element("strong", "task-title", task.title || task.id),
-    element("span", "task-state", statuses.get(stateOf(task))));
+    element("span", result === "Unverified" ? "task-state partial" : "task-state",
+      result || statuses.get(stateOf(task))));
   body.append(heading);
   if (task.description) body.append(element("p", "desc", task.description));
-  if (task.note && task.note !== task.error) body.append(element("p", "note", task.note));
+  if (!result && task.note && task.note !== task.error) body.append(element("p", "note", task.note));
+  if (task.id === "format" && task.receipt) body.append(formatDetails(task.receipt));
   for (const [key, label] of [["error", "Error"], ["recovery", "Recovery"]]) {
     if (!task[key]) continue;
     const details = element("p", key);
@@ -366,6 +419,7 @@ function render(data) {
     })));
     timings = [];
     renderOverview();
+    renderEvidence();
     renderIssues();
     renderWorkflow();
     renderWorkers();

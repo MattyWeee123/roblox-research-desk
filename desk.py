@@ -69,6 +69,8 @@ def show_status(data, rid):
             print()
             if tracker.VIDEO.fullmatch(t["id"]) and t["status"] == "done":
                 print("   ", t["source"])
+            if t["id"] in {"format", "subject", "fit"} and t["status"] == "done":
+                print("   ", t["note"], (t.get("receipt") or {}).get("name", ""))
             if t["status"] in {"failed", "waiting", "skipped"}:
                 print("   ", t["note"], t["recovery"] or "")
 
@@ -108,13 +110,22 @@ def source_index(data, rid):
     if "subject" in tasks:
         trends = ["", "## Trend coverage", "",
                   "| Check | State | Evidence or gap |", "| --- | --- | --- |"]
-        for key in ("trend.roblox", "trend.tiktok", "trend.youtube", "trend.instagram", "subject", "format"):
+        for key in (k for k in tasks if k.startswith("trend.") or k in {"format", "subject"}):
             task = tasks[key]
             title = label(task["title"])
             if task["source"]:
                 link = quote(task["source"], safe=":/?&=+%#@-,._~")
                 title = f"[{title}]({link})"
-            trends.append(f'| {title} | {task["status"]} | {label(task["note"] or "")} |')
+            note = label(task["note"] or "")
+            if key == "format" and task.get("receipt"):
+                r = task["receipt"]
+                previous, current = (r.get(k) for k in ("creators_prev_7d", "creators_7d"))
+                counts = " → ".join(str(n) if n is not None else "?" for n in (previous, current))
+                note += (f' · {label(r["name"])} · weekly creators {counts} · '
+                         f'{r["creator_count"]} Roblox creators · {r["above_baseline"]}/{r["compared"]} clips above baseline')
+                for n, link in enumerate(r["links"], 1):
+                    note += f' · [clip {n}]({quote(link, safe=":/@-._~")})'
+            trends.append(f'| {title} | {task["status"]} | {note} |')
     return "\n".join([
         f'# Roblox Top Earning · {run["date"]}',
         "",
@@ -149,6 +160,10 @@ def parser():
     commands.add_parser("status").add_argument("run", nargs="?")
     commands.add_parser("queue").add_argument("run")
     commands.add_parser("sources").add_argument("run")
+    sub = commands.add_parser("format", help="Check one playable format and its matched Roblox clips from JSON on stdin")
+    sub.add_argument("run")
+    sub.add_argument("--worker", default="Coordinator")
+    sub.add_argument("--preview", action="store_true", help="Inspect the evidence without saving a receipt")
     sub = commands.add_parser("principles", help="Compare independent evidence supplied as JSON on stdin")
     sub.add_argument("run")
     sub.add_argument("--worker", default="Coordinator")
@@ -195,6 +210,15 @@ def execute(args):
         show_status(data, args.run)
     elif args.command == "sources":
         print(source_index(data, args.run))
+    elif args.command == "format":
+        import evidence
+        import format_evidence
+        review = evidence.read(sys.stdin)
+        if args.preview:
+            result = format_evidence.analyze(tracker.read(data, args.run), review)
+        else:
+            result = tracker.mark(data, args.run, "format", "done", worker=args.worker, format_review=review)
+        print(json.dumps(result, ensure_ascii=False, indent=2))
     elif args.command == "principles":
         import evidence
         readings = evidence.read(sys.stdin)

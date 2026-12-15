@@ -1,5 +1,5 @@
 """Synthetic tests only. No network or provider fees."""
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timezone
 from io import StringIO
 import json
@@ -68,6 +68,93 @@ class TopicTests(unittest.TestCase):
         self.assertEqual(latest["limit"], ["100"])
         self.assertIn("start_date=2026-11-11", topics.lists("sg", NOW, False)[1][0])
         self.assertEqual(topics.lists("global", NOW.replace(hour=11), True)[0], ["2026-11-14"])
+
+    def test_today_prefers_local_date_and_flags_fallback(self):
+        # At 08:00 Eastern the daily job may still be serving yesterday's list.
+        doc = envelope(item(), day="2026-11-14")
+        doc["data"][0]["title"] = "Topic Trends for Nov 15"
+        with patch("topic_trends.fetch", return_value=doc) as fetch:
+            report = self.cli("--today", "--live")
+        self.reserve.assert_called_once_with("classified", "topics", 25)
+        fetch.assert_called_once()
+        self.assertEqual(urlsplit(fetch.call_args.args[1]).path, "/v1/topic-trends/today")
+        self.assertIn("older_daily_list", report["flags"])
+        self.assertEqual(report["missing_local_dates"], [TODAY])
+        self.assertIn("historical_reading", report["topics"][0]["flags"])
+        self.assertEqual(report["topics"][0]["local_date"], "2026-11-14")
+        self.assertEqual(topics.digest([doc], "global", [TODAY], NOW)["topics"], [])
+        self.assertEqual(topics.lists("global", NOW.replace(hour=12), True)[0], [TODAY])
+        summer = datetime(2026, 7, 15, 11, tzinfo=timezone.utc)
+        self.assertEqual(topics.lists("global", summer, True)[0], ["2026-07-15"])
+
+    def test_format_plan_never_spends_and_invalid_cues_fail_before_access(self):
+        result = self.cli("--check-format", "night reveal | light swap")
+        self.assertEqual(result["live_estimate_usd"], .15)
+        self.assertEqual(set(result["queries"]), {"tiktok", "youtube", "instagram"})
+        for platform, body in result["queries"].items():
+            self.assertEqual(body["platforms"], [platform])
+            self.assertEqual(body["topics"], ["Roblox", "night reveal|light swap"])
+            self.assertEqual(body["content_types"], ["video"])
+            self.assertEqual(body["posted_after"], "2026-11-08")
+        for args in ([""], [" |x"], ["x|"], ["x|Roblox"], ["x", "--region", "us"],
+                     ["x", "--check", "topic"], ["x", "--today"]):
+            with redirect_stderr(StringIO()), self.assertRaises(SystemExit):
+                topics.main(["--live", "--check-format", *args])
+        self.reserve.assert_not_called()
+        self.network.assert_not_called()
+
+    def test_format_search_one_reservation_three_first_pages(self):
+        def response(key, body):
+            p = body["platforms"][0]
+            return {"data": dict(videos=[], thin=True, has_more=True, next_cursor="not-used",
+                                 applied=[p, "from 2026-11-08", "about: Roblox + night reveal/light swap"],
+                                 not_applied=[])}
+        with patch("social.request", side_effect=response) as request:
+            result = self.cli("--check-format", "night reveal|light swap", "--live")
+        self.reserve.assert_called_once_with("classified", "subject", 15)
+        self.assertEqual(request.call_count, 3)
+        for platform, call in zip(result["queries"], request.call_args_list):
+            self.assertEqual(call.args[1], result["queries"][platform])
+            self.assertEqual(result[platform]["filter_status"], "exact")
+            self.assertIn("no_results", result[platform]["flags"])
+        self.assertEqual(result["status"], "discovery_only")
+
+    def test_format_rejects_relaxed_or_unverifiable_receipts(self):
+        labels = ["tiktok", "from 2026-11-08"]
+        body = dict(topics.social.query("tiktok", NOW), topics=["Roblox", "night reveal"])
+        about = "about: roblox + night reveal"
+        for applied, rejected, expected in [
+            (labels + [about], [], "exact"),
+            (labels + ["about: roblox", "about: Night Reveal"], [], "exact"),
+            (labels + ["about: roblox"], ["about: night reveal (widened)"], "widened"),
+            (labels + ["about: roblox", "prefer: Night Reveal"], [], "unverifiable"),
+            (labels + ["about: roblox/night reveal"], [], "unverifiable"),
+            (labels + ["about: roblox + night reveal tutorial"], [], "unverifiable"),
+            (labels + ["about: night reveal"], [], "unverifiable"),
+            (["instagram", "from 2026-11-08", about], [], "unverifiable"),
+            (["tiktok", "from 2026-10-08", about], [], "unverifiable"),
+            (labels + [about], None, "unverifiable"),
+            (None, [], "unverifiable"),
+        ]:
+            with self.subTest(applied=applied, rejected=rejected):
+                doc = dict(data=dict(videos=[VIDEO], thin=True, has_more=False,
+                                     applied=applied, not_applied=rejected))
+                result = topics.check("tiktok", NOW, doc, body)
+                self.assertEqual(result["filter_status"], expected)
+                self.assertEqual("format_filter_not_confirmed" in result["flags"], expected != "exact")
+                self.assertEqual(result["videos"][0]["url"], VIDEO["url"])
+
+    def test_format_search_stops_after_error_and_preserves_offline_gaps(self):
+        with patch("social.request", side_effect=OSError("classified")) as search:
+            result = self.cli("--check-format", "cue", "--live", status=1)
+        search.assert_called_once()
+        self.assertIn("not_requested_after_error", result["youtube"]["flags"])
+        self.assertEqual(result["youtube"]["filter_status"], "unverifiable")
+        with patch("topic_trends.Path.read_text", return_value='{}'):
+            offline = self.cli("--check-format", "cue", "--input", "fixture", status=1)
+        self.assertEqual(offline["tiktok"]["filter_status"], "unverifiable")
+        self.reserve.assert_called_once()
+        self.network.assert_not_called()
 
     def test_offline_import_stays_offline(self):
         with patch("topic_trends.Path.read_text", return_value=json.dumps(envelope(item()))):
