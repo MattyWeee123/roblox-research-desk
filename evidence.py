@@ -84,7 +84,7 @@ def _codes(reviewer, by_id, checks):
 
 
 def analyze(run, rules):
-    """Return provisional evidence to the caller. Never store rules or ratings in run history."""
+    """Return provisional evidence. The tracker retains only per-run source codes and counts."""
     if not isinstance(rules, list) or not rules:
         raise ValueError("Supply a nonempty list of candidate principles.")
     by_id = tasks(run)

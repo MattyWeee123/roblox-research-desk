@@ -10,15 +10,18 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+import salience
 from plan import plan
 from screen import LOCAL, METHOD, SIZE
 
+WORKFLOW = salience.VERSION
+SUBJECT_WORKFLOWS = {WORKFLOW, salience.REVIEWER_PICK, salience.ARCHIVE, salience.SOCIAL_ONLY, salience.PREVIOUS, "manual-culture-v7", "manual-culture-v6", "viral-subject-v5"}
+TREND_CHARTS = {"https://virlo.ai/data/trending-hashtags", "https://virlo.ai/data/best-hashtags-for-instagram"}
 RUN_ID = re.compile(r"[0-9]{8}-[0-9]{6}-[a-f0-9]{4}")
 VIDEO = re.compile(r"g[1-9][0-9]*\.v[1-3]")
 TERMINAL = {"done", "skipped"}
 STATES = TERMINAL | {"running", "waiting", "failed"}
 URL_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be"}
-WORKFLOW = "manual-culture-v6"
 CONCEPT_TASKS = ("apply", "fit", "proposal", "evaluation")
 
 
@@ -110,7 +113,8 @@ def create(data, label=None):
             run["queue"] = previous["queue"]
             run["stages"] = plan(run["queue"]["queue"])
             old = tasks(previous)
-            reuse = (previous.get("workflow") in (WORKFLOW, "viral-subject-v5")
+            reuse = (previous.get("workflow") == WORKFLOW
+                     and old.get("principles", {}).get("receipt")
                      and bool(previous["finished"]) and all(
                          old.get(k, {}).get("status") == "done"
                          for k in [t["id"] for section in run["stages"][:3] for t in section["tasks"]]
@@ -122,6 +126,10 @@ def create(data, label=None):
                     if old[key]["status"] == "done" and (reuse or not key.endswith(".note")):
                         for field in ("status", "source", "worker", "started", "updated", "finished", "note"):
                             task[field] = old[key][field]
+                        if VIDEO.fullmatch(key):
+                            task["receipt"] = caption_receipt(task["source"])
+                        elif reuse and key.endswith(".note") and old[key].get("receipt"):
+                            task["receipt"] = old[key]["receipt"]
             if reuse:
                 for section in run["stages"][:3]:
                     section["title"] = "Reused · " + section["title"]
@@ -129,8 +137,10 @@ def create(data, label=None):
                     new = tasks(run)[key]
                     for field in ("status", "source", "worker", "started", "updated", "finished", "note"):
                         new[field] = old[key][field]
+                    if key == "principles":
+                        new["receipt"] = old[key]["receipt"]
                     new["title"] = "Reused · " + new["title"]
-            detail = "Reused 150 reviews and completed loop checks." if reuse else "Recheck loops."
+            detail = "Reused source receipts and coded comparisons." if reuse else "Recheck loops and principles."
             event(run, None, "running", f"Same-day chart and source receipts from {previous['id']}. {detail}", "Coordinator")
         save(data, run)
         return rid
@@ -164,6 +174,15 @@ def video_id(url):
     return vid
 
 
+def caption_receipt(source):
+    from evidence import _moment
+    vid = video_id(source)
+    total = int(parse_qs(urlsplit(source).query)["t"][0].rstrip("s"))
+    checks = {}
+    url = _moment(vid, *divmod(total,60), checks)
+    return {"video_id":vid,"seconds":total,"timestamp_check":checks[url]}
+
+
 def creator(note):
     channel, _, age = (note or "").partition("·")
     if not channel.strip() or not age.strip():
@@ -180,11 +199,12 @@ def prerequisites(run, key):
         return [] if kind == "verify" else (
             [game + ".verify"] + ([f"{game}.v{i}" for i in range(1, 4)] if kind == "note" else []))
     if stage_id == "trends" and any(t["id"] == "trend.formats" for t in stages[3]["tasks"]):
-        if key in {"trend.formats", "trend.roblox"}:
+        # The two discovery steps follow the order stored with the study.
+        # Earlier studies checked formats first and allowed a parallel chart check.
+        if key == "trend.roblox":
             return []
-        if key == "trend.topics":
-            return ["trend.formats"]
-        return ["trend.formats", "trend.topics"]
+        discovery = [t["id"] for t in stages[3]["tasks"] if t["id"] in {"trend.scan", "trend.search", "trend.activity", "trend.topics", "trend.formats"}]
+        return discovery[:discovery.index(key)] if key in discovery else discovery
     if stage_id == "synthesis":
         before = [t["id"] for t in stages[2]["tasks"]]
         order = [t["id"] for t in stages[4]["tasks"]]
@@ -228,9 +248,121 @@ def validate_review_tasks(run):
             creators.add(who)
 
 
+def lock_ranking(data, rid, candidates, *, worker="Coordinator", preview=False):
+    """Freeze the reviewed Roblox universe before any paid or social stage."""
+    import relative
+    root = run_folder(data, rid) / "roblox"
+    if preview:
+        return relative.rank_roblox(root, candidates)
+    with edit(data, rid) as run:
+        steps = tasks(run)
+        if run["workflow"] != WORKFLOW or "roblox_lock" in run:
+            raise ValueError("Use an open study without an existing ranking lock.")
+        if steps["trend.scan"]["status"] != "done" or steps["trend.search"]["status"] != "done":
+            raise ValueError("Complete Roblox discovery and search first.")
+        if any(t["status"] != "pending" for k,t in steps.items()
+               if k in ("trend.topics", "trend.formats") or k in {"trend."+v for v in salience.PLATFORMS}):
+            raise ValueError("Social review already started. Do not backdate a ranking lock.")
+        result = relative.rank_roblox(root, candidates)
+        if result["coverage"]["unresolved"]:
+            raise ValueError("Unclassified literal matches. Use rank --preview and review the unresolved IDs.")
+        if set(run.get("roblox_sources", {})) - {r["term"] for r in result["ranking"]}:
+            raise ValueError("Include every Roblox search term in the inventory.")
+        run["roblox_lock"] = dict(digest=result["digest"], candidates=candidates,
+                                  selection=result["selection"], time=now())
+        event(run, "trend.scan", "done", "Roblox order frozen. " + relative.describe(result["selection"]), worker)
+        return result
+
+
+def verify_lock(data, run):
+    import relative
+    proof = run.get("roblox_lock")
+    if not proof:
+        raise ValueError("Run desk.py rank with Roblox evidence before social validation.")
+    result = relative.rank_roblox(run_folder(data, run["id"]) / "roblox", proof["candidates"])
+    if result["digest"] != proof["digest"] or result["selection"] != proof["selection"]:
+        raise ValueError("Roblox source, inventory or order changed after ranking.")
+    return result
+
+
+def check_validation(data, run, review):
+    """Reject mismatched evidence before accepting a live validation receipt."""
+    import relative
+    import weekly_topics
+    root = run_folder(data,run["id"])
+    moments = relative.load(root / "roblox" / "discovery.json").get("charts",[])
+    dates = [datetime.fromisoformat(c["at"]).date() for c in moments if c.get("at")]
+    snapshots = {}
+    for file in sorted((root / "weekly").glob("*.json")):
+        raw = relative.load(file)
+        item = weekly_topics.digest(raw["query"], raw["data"], datetime.fromisoformat(raw["observed"]))
+        if item["term"] in snapshots:
+            raise ValueError("Duplicate weekly topic receipt.")
+        snapshots[item["term"]] = item
+    if relative.keyed(review.get("weekly", [])) != snapshots:
+        raise ValueError("Weekly data must reproduce all captured provider receipts.")
+    social = review.get("social", {})
+    pages = social.get("pages", {})
+    if any(str(v.get("page")) not in pages for v in social.get("posts",[])):
+        raise ValueError("Unlinked validation post.")
+    for step, page in pages.items():
+        if not re.fullmatch(r"[1-9][0-9]*",str(step)):
+            raise ValueError("Use the recorded numeric Virlo step for each search page.")
+        raw = relative.load(root / "validation" / f"{step}.json")
+        if (page["platform"] != raw["platform"] or page["lead"] != raw["term"]
+                or page["rows"] != len(raw["items"])):
+            raise ValueError("Search page does not match its request.")
+        posts = [v for v in social.get("posts", []) if str(v.get("page")) == str(step)]
+        if len(posts) != page["active"]:
+            raise ValueError("Unlinked post or mismatched page count.")
+        urls = {r["url"]:r["published"] for r in raw["items"]}
+        if dates:
+            expected = {url for url,stamp in urls.items() if stamp and
+                        1 <= (min(dates)-datetime.fromisoformat(stamp.replace("Z","+00:00")).date()).days <= 7}
+            if expected - {v["url"] for v in posts}:
+                raise ValueError("Missing in-window source review. Include excluded or uncertain posts.")
+        for v in posts:
+            if (v["term"] != raw["term"] or v["platform"] != raw["platform"] or v["url"] not in urls):
+                raise ValueError("Post is outside its recorded page.")
+            day = urls[v["url"]]
+            if day:
+                if v["date_origin"] != "initial" or day[:10] != v["date"]:
+                    raise ValueError("Post date does not match the original provider date.")
+            elif v["date_origin"] == "initial":
+                raise ValueError("Recovered dates cannot be reported as initial.")
+            elif v["date_origin"] == "supplemental":
+                extra = str(v.get("date_step",""))
+                if not re.fullmatch(r"[1-9][0-9]*",extra):
+                    raise ValueError("Specify the supplemental date receipt.")
+                support = relative.load(root / "validation" / (extra + ".json"))
+                if not any(i["url"] == v["url"] and (i["published"] or "")[:10]==v["date"]
+                           for i in support["items"]):
+                    raise ValueError("Supplemental date is unsupported.")
+            elif v["platform"] != "youtube":
+                raise ValueError("YouTube date recovery applies only to Shorts.")
+
+
+def check_subject(data, run, review):
+    if run["workflow"] == WORKFLOW:
+        from relative import analyze
+        lock_data = run.get("roblox_lock")
+        if not lock_data:
+            raise ValueError("Use desk.py rank before validation.")
+        if not isinstance(review, dict) or "candidates" in review:
+            raise ValueError("Send only validation receipts. Roblox inputs are locked.")
+        result = analyze(run_folder(data, run["id"]) / "roblox",
+                         dict(review, candidates=lock_data["candidates"]), locked=lock_data["digest"])
+        check_validation(data, run, review)
+        return result
+    if run["workflow"] == salience.REVIEWER_PICK:
+        raise ValueError("This historical workflow cannot issue new recommendations.")
+    from subject_evidence import analyze
+    return analyze(run, review)
+
+
 def mark(data, rid, key, status, *, worker="Coordinator", note="", source=None,
          recovery="", machine=False, selection=None, report=None, takeover=False, readings=None,
-         format_review=None, subject_review=None):
+         format_review=None, subject_review=None, roblox_sources=None):
     if status not in STATES:
         raise ValueError("Unknown task status")
     note, worker, recovery = note.strip(), worker.strip(), recovery.strip()
@@ -250,12 +382,18 @@ def mark(data, rid, key, status, *, worker="Coordinator", note="", source=None,
         if key not in all_tasks:
             raise KeyError(f"Unknown task {key}")
         t = all_tasks[key]
-        require_subject = run.get("workflow") in (WORKFLOW, "viral-subject-v5")
+        require_subject = run.get("workflow") in SUBJECT_WORKFLOWS
+        deterministic = run.get("workflow") == WORKFLOW
+        if machine and key not in {"chart.all.E", "validate", "compare", "shortlist"} and not key.startswith("chart."):
+            raise ValueError("Only chart collection uses machine transitions.")
         if require_subject and key in CONCEPT_TASKS:
             subject = all_tasks["subject"]
-            if subject["status"] == "done" and (subject["note"] != "verified"
+            if subject["status"] == "done" and (subject["note"] not in {"ranked", "reviewed", "verified"}
                     or not subject.get("receipt") or run.get("decision") == "hold"):
-                raise ValueError("No verified viral subject. Finish the evidence report without a game.")
+                raise ValueError("No subject comparison available for one game. Finish with the evidence report.")
+            if deterministic and subject["status"] == "done":
+                if not subject["receipt"]["selection"]["selected"]:
+                    raise ValueError("A tied ranking cannot authorize a single-subject proposal.")
         if not machine:
             if not run["queue"] or key.startswith("chart.") or key in {"validate", "compare", "shortlist"}:
                 raise ValueError("Use the chart collector for this step.")
@@ -283,6 +421,28 @@ def mark(data, rid, key, status, *, worker="Coordinator", note="", source=None,
                 raise ValueError("Resolve first: " + ", ".join(missing))
             if status == "done" and key.startswith("trend.") and (not source or not note):
                 raise ValueError("Link a public trend source and document coverage, or mark missing evidence skipped.")
+            if (deterministic and key in {"trend.topics", "trend.formats", "trend.tiktok",
+                                         "trend.youtube", "trend.instagram"}
+                    and status in {"running", "done"} and all_tasks["trend.scan"]["status"] == "done"
+                    and all_tasks["trend.search"]["status"] == "done"):
+                verify_lock(data, run)
+            if deterministic and key == "trend.scan" and run.get("roblox_lock"):
+                raise ValueError("The discovery snapshot is locked.")
+            if status == "done" and key.startswith("trend.") and salience.allowed(run.get("workflow")):
+                platform = salience.post_platform(source)
+                if platform and platform not in salience.allowed(run.get("workflow")):
+                    raise ValueError("This study accepts TikTok and Instagram Reels only.")
+                if key in {"trend.scan", "trend.search", "trend.activity"}:
+                    expected = {"trend.scan":"https://www.roblox.com/charts",
+                                "trend.search":"https://www.roblox.com/discover",
+                                "trend.activity":"https://statroblox.com/ai"}
+                    if source != expected[key]:
+                        raise ValueError("Use the Roblox collector for this step.")
+                elif key in {"trend.formats", "trend.topics"}:
+                    if not platform and source.rstrip("/") not in TREND_CHARTS:
+                        raise ValueError("Link a TikTok video, Instagram Reel, YouTube Short or matching Virlo platform chart.")
+                elif not platform or key != "trend." + platform:
+                    raise ValueError("Link a post from the platform being checked, or skip with a reason.")
             if key == "format" and status == "done" and "trend.formats" in all_tasks:
                 if format_review is None:
                     if note != "unverified" or all_tasks["trend.formats"]["status"] == "done":
@@ -294,35 +454,58 @@ def mark(data, rid, key, status, *, worker="Coordinator", note="", source=None,
                     t["receipt"] = results["receipt"]
             if key == "subject" and status == "done" and require_subject:
                 if subject_review is None:
-                    if note != "unverified":
-                        raise ValueError("Use desk.py subject with a public source and cross-community evidence.")
+                    if note != "unverified" or (deterministic and run.get("roblox_lock")):
+                        raise ValueError("Use desk.py subject with a public source and the full comparison.")
                 else:
-                    from subject_evidence import analyze
-                    results = analyze(run, subject_review)
+                    results = check_subject(data, run, subject_review)
+                    if deterministic:
+                        from relative import fingerprint
+                        run["validation_input"] = subject_review
+                        run["validation_digest"] = fingerprint(subject_review)
                     note, source = results["status"], results["source"]
                     t["receipt"] = results["receipt"]
             if status == "done" and key in {"subject", "format"} and "subject" in all_tasks:
-                if note not in {"verified", "unverified"} or (note == "verified" and not source):
-                    raise ValueError("Use --note verified with a public source, or --note unverified.")
-                if note == "verified" and not any(
-                        all_tasks["trend." + platform]["status"] == "done"
-                        for platform in ("tiktok", "youtube", "instagram")):
-                    raise ValueError("Verification requires social evidence beyond Roblox charts.")
+                if note not in {"verified", "unverified", "ranked", "reviewed", "incomplete"} or (note in {"ranked", "reviewed", "verified"} and not source):
+                    raise ValueError("Submit evidence using desk.py subject or desk.py format.")
+                if note in {"verified", "reviewed"} and not any(
+                        all_tasks.get("trend." + platform, {}).get("status") == "done"
+                        for platform in salience.PLATFORMS):
+                    raise ValueError("Verification requires social evidence from a completed platform review.")
             if key == "fit" and status == "done":
                 if note not in {"tool", "routing", "counter"}:
                     raise ValueError("Select exactly one decision using --note tool, routing or counter.")
                 if note != "tool" and (not source or any(
-                        all_tasks[k]["note"] != "verified" for k in ("subject", "format"))):
-                    raise ValueError("An exception needs a verified subject and format plus a public example. Otherwise use tool.")
+                        all_tasks[k]["note"] not in {"ranked", "reviewed", "verified"} for k in ("subject", "format"))):
+                    raise ValueError("An exception needs a subject comparison and a measured format plus a public example. Otherwise use tool.")
             if key == "principles" and status == "done":
                 from evidence import analyze
                 validate_earnings(data, run["queue"], run["date"])
                 validate_review_tasks(run)
                 results = analyze(run, readings)
+                if deterministic:
+                    from relative import fingerprint
+                    # Save coded source references for this run only. No lesson or model update.
+                    t["receipt"] = {"comparisons":[dict(
+                        criteria_sha256=fingerprint({k:v for k,v in rule.items() if k != "readings"}),
+                        readings=rule["readings"], counts=analysis["counts"],
+                        unconfirmed_cue_links=analysis["reviewer_supplied_times"])
+                        for rule, analysis in zip(readings, results)]}
                 note = f"Compared two readings of all {SIZE} ranks for each of {len(results)} candidate principles."
+            if deterministic and status == "done" and key.endswith(".note"):
+                labels = [part.strip() for part in note.split("→")]
+                covered = [k for k,tv in all_tasks.items() if k.startswith(key.split(".")[0]+".v")
+                           and tv["status"] == "done"]
+                if covered and (len(labels) != 4 or not all(labels)):
+                    raise ValueError("Give the observed action → feedback → retained change → next choice. Use unknown for gaps.")
+                if covered and any(other["id"].endswith(".note") and other.get("note") == note
+                                   for other in all_tasks.values() if other["status"] == "done"):
+                    raise ValueError("Duplicate loop note. Cite the specific example for this game.")
+                t["receipt"] = {"sources":[all_tasks[k]["source"] for k in covered], "kind":"reviewer observation"}
             if status == "done" and VIDEO.fullmatch(key):
                 vid = video_id(source or "")
                 channel = creator(note)
+                if deterministic:
+                    t["receipt"] = caption_receipt(source)
                 for other_key, other in all_tasks.items():
                     if not VIDEO.fullmatch(other_key) or other["status"] != "done":
                         continue
@@ -337,6 +520,10 @@ def mark(data, rid, key, status, *, worker="Coordinator", note="", source=None,
                  finished=stamp if status in TERMINAL else None,
                  note=note or None, error=note if status == "failed" else None,
                  recovery=recovery or None, source=source or t["source"])
+        if roblox_sources is not None:
+            if key != "trend.search" or status != "done" or not isinstance(roblox_sources,dict):
+                raise ValueError("Only a completed Roblox search may attach discovery links.")
+            run["roblox_sources"] = roblox_sources
         if selection is not None:
             validate_earnings(data, selection, run["date"])
             run["queue"] = selection
@@ -346,14 +533,37 @@ def mark(data, rid, key, status, *, worker="Coordinator", note="", source=None,
             validate_review_tasks(run)
             if any(v["status"] not in TERMINAL for v in tasks(run).values()):
                 raise ValueError("Resolve all outstanding tasks before closing the run.")
+            if deterministic:
+                from relative import render_report, fingerprint
+                receipt = all_tasks["subject"].get("receipt")
+                if receipt:
+                    verify_lock(data, run)
+                    validation = run["validation_input"]
+                    if (fingerprint(validation) != run["validation_digest"] or
+                            check_subject(data, run, validation)["receipt"] != receipt):
+                        raise ValueError("Decision replay failed. Review the rank and validation evidence.")
+                elif run.get("roblox_lock"):
+                    raise ValueError("A locked ranking cannot be omitted from the report.")
+                if report:
+                    atomic_write(run_folder(data, rid) / "analyst-notes.md", report)
+                report = render_report(receipt)
+                videos = [t for k,t in all_tasks.items() if VIDEO.fullmatch(k) and t["status"]=="done"]
+                confirmed = sum((t.get("receipt") or {}).get("timestamp_check")=="caption time matched" for t in videos)
+                report += f"\n## Video evidence\n\n{len(videos)} timestamped links. {confirmed} timestamps matched local caption exports. The remainder are reviewer supplied. A timestamp does not prove interpretation.\n"
+                if receipt and receipt["selection"]["selected"]:
+                    for title, step in (("Design hypothesis", "proposal"), ("Proposed test", "evaluation")):
+                        if all_tasks[step].get("note"):
+                            report += "\n## " + title + " (reviewer supplied)\n\n" + all_tasks[step]["note"] + "\n"
             if report:
                 atomic_write(run_folder(data, rid) / "report.md", report)
                 run["report"] = True
             run["finished"] = stamp
         event(run, key, status, note or t["title"], worker)
-        if require_subject and key == "subject" and status == "done" and note == "unverified":
+        unresolved = (deterministic and key == "subject" and status == "done"
+                      and t.get("receipt") and not t["receipt"]["selection"]["selected"])
+        if require_subject and key == "subject" and status == "done" and (unresolved or note in {"incomplete", "unverified"}):
             run["decision"] = "hold"
-            reason = "No verified viral subject. Research only for this run."
+            reason = t["receipt"]["summary"] if unresolved else "No subject comparison available. Research only for this run."
             for skipped in CONCEPT_TASKS:
                 all_tasks[skipped].update(status="skipped", note=reason, worker=worker,
                                           updated=stamp, finished=stamp)
@@ -386,8 +596,10 @@ def stage_time(s):
         eta = {t["id"]: t["eta"] for t in s["tasks"]}
         if None in eta.values():
             return None
-        return max(eta["trend.roblox"], eta["trend.formats"] + eta["trend.topics"] +
-                   max(eta["trend." + p] for p in ("tiktok", "instagram", "youtube")))
+        # Platform reviews run in parallel. Some older studies also checked Roblox charts.
+        platforms = max(eta.get("trend." + p, 0) for p in salience.PLATFORMS)
+        serial = sum(eta.get("trend."+name, 0) for name in ("scan", "search", "activity", "topics", "formats"))
+        return max(eta.get("trend.roblox", 0), serial + platforms)
     if any(t["eta"] is None for t in s["tasks"]):
         return None
     if s["id"] in {"games", "trends"}:
@@ -407,6 +619,15 @@ def progress(items):
     return 100 * sum(t["status"] == "done" for t in items) // len(items)
 
 
+def withdrawal(data, rid):
+    """A corrected public report can withdraw a recommendation without editing a closed run."""
+    run_folder(data, rid)  # Validate the ID before constructing the separate path.
+    path = data / "withdrawals" / (rid + ".md")
+    if path.is_file() and path.resolve() == data.resolve() / "withdrawals" / path.name:
+        return path
+    return None
+
+
 def state(data, run_id=None):
     runs, selected = [], None
     for rid in ids(data):
@@ -421,6 +642,15 @@ def state(data, run_id=None):
         raise KeyError("Unknown run")
     if selected:
         r, at = selected, datetime.now(timezone.utc)
+        # Keep detailed validation inputs local. Only derived receipts go to the dashboard.
+        r.pop("validation_input", None)
+        if tasks(r).get("principles",{}).get("receipt"):
+            tasks(r)["principles"].pop("receipt")
+        if r.get("roblox_lock"):
+            r["roblox_lock"].pop("candidates", None)
+        if r.get("finished") and withdrawal(data, r["id"]):
+            # Presentation only. Leave the original state, event history and source receipts intact.
+            r.update(decision="hold", withdrawn=True, report=True)
         for s in r["stages"]:
             rows = s["tasks"]
             for t in rows:

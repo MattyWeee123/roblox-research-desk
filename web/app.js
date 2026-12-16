@@ -135,6 +135,20 @@ function renderOverview() {
     run.started && "Started " + stamp(run.started),
     run.finished ? "Finished " + stamp(run.finished) : run.updated && "Updated " + clock(run.updated)
   ]);
+  const outcome = $("review-outcome");
+  const subject = jobs.find(job => job.task.id === "subject")?.task;
+  outcome.hidden = true;
+  if (run.withdrawn) {
+    outcome.textContent = "Recommendation withdrawn. Read the corrected report. Completed tasks below preserve the original review.";
+    outcome.hidden = false;
+  } else if (run.roblox_lock) {
+    const d = run.roblox_lock.selection;
+    outcome.textContent = "Roblox ranking frozen · " + (d.selected ||
+      (d.leaders.length ? "Tie · " + d.leaders.join(" · ") : "No rising-chart mentions")) +
+      " · Social checks can only add evidence";
+    outcome.hidden = false;
+  }
+  renderRanks(subject);
   $("report-link").hidden = !run.report;
   if (run.report) $("report-link").href = "/report?run=" + encodeURIComponent(run.id);
   $("run-id").textContent = join([run.id && "Run ID " + run.id, "Local time", "Estimates exclude pauses"]);
@@ -142,7 +156,7 @@ function renderOverview() {
   $("overall-bar").value = percent(run);
   const settled = jobs.filter(j => j.task.status === "done").length;
   const count = element("span", "", settled + " of " + jobs.length + " tasks");
-  count.title = "A completed check can still leave the evidence unverified.";
+  count.title = "Counts finished tasks. Evidence is reported separately.";
   const time = element("span");
   addTime(time, run);
   $("timing").replaceChildren(count, time);
@@ -161,22 +175,23 @@ const evidenceLabels = new Map([
   ["trend.formats", "Format search"], ["format", "Format on Roblox"],
   ["subject", "Topic evidence"], ["fit", "Gameplay choice"]
 ]);
-const requiresSubject = () => ["viral-subject-v5", "manual-culture-v6"].includes(run?.workflow);
+const usesCulture = () => ["manual-culture-v6", "manual-culture-v7", "manual-culture-v8", "manual-culture-v9", "manual-culture-v10", "manual-culture-v11", "manual-culture-v12"].includes(run?.workflow);
+const requiresSubject = () => run?.workflow === "viral-subject-v5" || usesCulture();
 const cultureLabels = new Map([
-  ["trend.topics", "Cultural discovery"], ["subject", "Cultural reach"],
+  ["trend.scan", "Roblox discovery"], ["trend.search", "Game references"], ["trend.activity", "Player history"],
+  ["trend.topics", "Social check"], ["subject", "Subject ranking"],
   ["format", "Marketing format"], ["report", "Outcome"]
 ]);
 const subjectLabels = new Map([
   ["trend.formats", "Format search"], ["format", "Format on Roblox"],
-  ["subject", "Required subject"], ["report", "Outcome"]
+  ["subject", "Subject review"], ["report", "Outcome"]
 ]);
 const choices = new Map([["tool", "Tools"], ["routing", "Routing"], ["counter", "Counter"]]);
 
 function verdict(task) {
   if (task.status !== "done") return null;
-  if (task.id === "format" || task.id === "subject") {
-    return task.note === "verified" ? "Verified" : "Unverified";
-  }
+  if (task.id === "subject") return ranked(task) ? "Ranked" : "Archived";
+  if (task.id === "format") return task.receipt?.compared ? "Compared" : "Recorded";
   if (task.id === "fit") return choices.get(task.note);
   return null;
 }
@@ -184,27 +199,26 @@ function verdict(task) {
 function renderEvidence() {
   const group = $("evidence");
   // Use the recorded tasks and order. Earlier runs may have no format search.
-  const labels = run.workflow === "manual-culture-v6" ? cultureLabels :
+  const labels = usesCulture() ? cultureLabels :
     (requiresSubject() ? subjectLabels : evidenceLabels);
   const checks = jobs.filter(job => labels.has(job.task.id));
   group.hidden = !checks.length;
   group.replaceChildren(...checks.map(job => {
     const {task} = job;
     let result = verdict(task);
-    let tone = result === "Unverified" ? "partial" : stateOf(task);
-    if (requiresSubject() && task.id === "subject" && result === "Unverified") result = "Held";
+    let tone = stateOf(task);
     if (task.id === "report") {
-      if (run.decision === "hold") {
-        result = "No recommendation";
+      if (run.withdrawn || run.decision === "hold") {
+        result = run.withdrawn ? "Withdrawn" : "No recommendation";
         tone = "partial";
       } else if (task.status === "done") {
         result = "Brief ready";
       }
     }
-    const link = button(null, "evidence-link", () => jumpTo(job));
+    const link = button(null, "evidence-link", ranked(task) ? showRanks : () => jumpTo(job));
     link.id = "evidence-" + job.key;
-    link.title = "Show task · " + task.title;
-    link.append(element("span", "", labels.get(task.id)),
+    link.title = ranked(task) ? "Open subject rankings" : "Show task · " + task.title;
+    link.append(element("span", "", result === "Archived" ? "Subject review" : labels.get(task.id)),
       element("span", "state " + tone, result || statuses.get(stateOf(task))));
     return link;
   }));
@@ -226,44 +240,187 @@ function formatDetails(receipt) {
   return info;
 }
 
-function subjectDetails(task) {
-  const info = element("div", "format-details");
-  const receipt = task.receipt;
-  if (task.note !== "verified") {
-    info.append(element("strong", "", "No recommendation until a subject is verified."));
+const ranked = task => task?.status === "done" && task.note === "ranked" &&
+  task.receipt?.basis === "relative" && Array.isArray(task.receipt.ranking);
+const numberLabel = n => Number.isFinite(n) ? n.toLocaleString() : "—";
+const chartPlace = n => Number.isInteger(n) ? "#" + n : "—";
+let rankSignature = "";
+
+function showRanks() {
+  const panel = $("subject-ranking");
+  panel.focus({preventScroll: true});
+  panel.scrollIntoView({block: "start"});
+}
+
+function subjectCell(row) {
+  const cell = element("th", "subject-cell");
+  cell.scope = "row";
+  cell.append(element("strong", "", row.term));
+  if (row.kind) cell.append(element("span", "secondary", row.kind));
+  const links = element("div", "info");
+  for (const url of new Set([...(row.links || []), ...(row.social_links || []), ...(row.indirect || [])])) {
+    const label = row.indirect?.includes(url) ? "Indirect " : row.social_links?.includes(url) ? "Post " : "Source ";
+    const link = sourceLink(url, label + (links.childElementCount + 1));
+    if (link) links.append(link);
   }
-  if (!receipt) return info;
-  if (receipt.name) info.append(element("p", "", receipt.name));
-  const n = receipt.creator_count;
-  const cultural = receipt.basis === "culture";
-  if (cultural) {
-    info.append(element("p", "", join([receipt.community_count + " creator communities",
-      receipt.days + " posting days", receipt.communities.join(", ")])));
-    for (const [platform, views] of Object.entries(receipt.platform_views)) {
-      info.append(element("p", "", platform + " · " + views.toLocaleString() + " sample views"));
+  if (row.note || links.childElementCount || Number.isInteger(row.inclusive)) {
+    const details = element("details");
+    details.append(element("summary", "", row.note ? "Evidence" : "Sources"));
+    if (row.note) details.append(element("p", "secondary", row.note));
+    if (Number.isInteger(row.inclusive))
+      details.append(element("p", "secondary", "Including uncertain accounts · " + row.inclusive));
+    if (row.weekly_gap) details.append(element("p", "secondary", row.weekly_gap));
+    if (links.childElementCount) details.append(links);
+    cell.append(details);
+  }
+  return cell;
+}
+
+function weeklyCounts(row) {
+  const pair = row.weekly;
+  return Array.isArray(pair) && pair.length === 2 && pair.every(Number.isFinite)
+    ? pair.map(numberLabel).join(" → ") : "—";
+}
+
+function weeklyPeriod(weeks) {
+  const format = new Intl.DateTimeFormat(undefined, {timeZone: "UTC", month: "short", day: "numeric"});
+  const ranges = (weeks || []).map(value => {
+    const start = new Date(value + "T00:00:00Z");
+    if (!Number.isFinite(+start)) return "";
+    const end = new Date(start);
+    end.setUTCDate(end.getUTCDate() + 6);
+    return format.formatRange(start, end);
+  });
+  return ranges.length === 2 && ranges.every(Boolean) ? ranges.join(" → ") + " UTC" : "two consecutive weeks";
+}
+
+function rankTable(rows, view) {
+  const matched = view.matched;
+  const table = element("table");
+  table.setAttribute("aria-label", view.label + " ranking");
+  const head = element("thead");
+  const line = element("tr");
+  const columns = matched
+    ? ["Rank", "Subject", view.column, "Players", "Excl. largest", "Initial dates only", "Accounts", "TikTok", "Reels", "Shorts", "Weekly TikTok posts"]
+    : ["Rank", "Subject", view.column, "Players", "Top Trending", "Up and Coming", "Top Earning", "Weekly TikTok posts"];
+  for (const title of columns) {
+    const cell = element("th", "", title);
+    cell.scope = "col";
+    line.append(cell);
+  }
+  head.append(line);
+  const body = element("tbody");
+  const largest = rows.reduce((max, row) => Math.max(max, row.owners || 0), 0);
+  for (const row of rows) {
+    const tr = element("tr");
+    const owners = element("td", "owner-count", numberLabel(row.owners));
+    if (!view.delta && largest && Number.isFinite(row.owners)) {
+      const bar = element("progress");
+      bar.setAttribute("aria-hidden", "true");
+      bar.max = largest;
+      bar.value = row.owners;
+      owners.append(bar);
     }
-    if (receipt.growth) {
-      const g = receipt.growth;
-      info.append(element("p", "", "Two seven-day samples · " + g.metric + " · " +
-        g.previous.toLocaleString() + " → " + g.current.toLocaleString()));
-    }
+    tr.append(element("td", "", chartPlace(row.rank)), subjectCell(row), owners,
+      element("td", "", numberLabel(row.players)));
+    const fields = matched
+      ? [numberLabel(row.without_largest), numberLabel(row.initial_dates_only), numberLabel(row.accounts),
+        numberLabel(row.social?.tiktok), numberLabel(row.social?.instagram), numberLabel(row.social?.youtube)]
+      : [row.trending, row.upcoming, row.earnings].map(chartPlace);
+    for (const value of fields) tr.append(element("td", "", value));
+    tr.append(element("td", "weekly-posts", weeklyCounts(row)));
+    Array.from(tr.children).forEach((cell, i) => cell.setAttribute("data-column", columns[i]));
+    body.append(tr);
   }
-  const creators = Number.isInteger(n) && n >= 0
-    ? n.toLocaleString() + (cultural ? " independent " : " independent Roblox ") + (n === 1 ? "creator" : "creators")
-    : "Creator count unknown";
-  info.append(element("p", "", join([receipt.source_date, receipt.status && (cultural ? "Evidence · " : "Momentum · ") + receipt.status, creators])));
-  if (Array.isArray(receipt.reasons)) {
-    for (const reason of receipt.reasons) info.append(element("p", "", reason));
+  table.append(head, body);
+  return table;
+}
+
+function renderRanks(task) {
+  const panel = $("subject-ranking");
+  const receipt = ranked(task) ? task.receipt : null;
+  const next = JSON.stringify([run.id, run.withdrawn, receipt]);
+  if (rankSignature === next) return;
+  rankSignature = next;
+  panel.hidden = !receipt;
+  panel.replaceChildren();
+  if (!receipt) return;
+  const heading = element("div", "panel-heading");
+  const title = element("h2", "", "Subject rankings");
+  title.id = "rank-title";
+  heading.append(title);
+  const search = element("input");
+  search.type = "search";
+  search.placeholder = "Find a subject";
+  search.setAttribute("aria-label", "Filter the selected ranking by subject or category");
+  const count = element("span", "secondary");
+  count.setAttribute("role", "status");
+  heading.append(count, search);
+  panel.append(heading);
+  if (run.withdrawn) panel.append(element("p", "rank-summary", "Archived data. The original recommendation was withdrawn. See the corrected report for the audit."));
+  else if (receipt.summary) panel.append(element("p", "rank-summary", receipt.summary));
+
+  const reorder = (field, value) => receipt.ranking
+    .map(row => ({...row, rank: row[field], owners: row[value]}))
+    .sort((a,b) => (a.rank ?? Infinity) - (b.rank ?? Infinity) || a.term.localeCompare(b.term));
+  const views = [
+    {label: "Rising charts", column: "Rising chart owners", rows: receipt.ranking, unit: "rising chart owner",
+      explanation: "Each distinct owner counts once across Top Trending and Up and Coming. Chart columns show best positions. Players are concurrent. A single snapshot cannot establish growth."},
+    {label: "Matched searches", column: "Listing owners", matched: true, rows: receipt.comparison || [], unit: "listing owner",
+      explanation: "Distinct owners of relevant Roblox listings across quoted and unquoted searches, including inactive games. Players are concurrent, shown with and without the largest game. Account counts are validation only. Initial dates exclude dates recovered from additional queries. Known repeats count once."},
+    {label: "All charts", column: "Chart owners", rows: reorder("all_rank", "all_owners"), unit: "owner",
+      explanation: "Distinct owners across every chart in the scan. Player totals cover entire games, including games with incidental references."},
+  ];
+  const switches = element("div", "rank-switches");
+  switches.setAttribute("role", "group");
+  switches.setAttribute("aria-label", "Choose a ranking");
+  const description = element("p", "secondary rank-description");
+  const period = element("p", "secondary rank-period");
+  period.append(element("strong", "", "Weekly TikTok posts · " + weeklyPeriod(receipt.weeks)),
+    " · Matching videos in Virlo’s library. A dash means unavailable.");
+  const scroller = element("div", "rank-scroll");
+  scroller.tabIndex = 0;
+  const empty = element("p", "placeholder");
+  panel.append(switches, description, period, scroller, empty);
+
+  let current, table;
+  function filterRows() {
+    const term = search.value.trim().toLowerCase();
+    let visible = 0;
+    const lines = table.tBodies[0].rows;
+    current.rows.forEach((row, i) => {
+      lines[i].hidden = ![row.term, row.kind].some(s => s?.toLowerCase().includes(term));
+      if (!lines[i].hidden) visible++;
+    });
+    count.textContent = visible + " of " + current.rows.length;
+    empty.hidden = visible > 0;
+    empty.textContent = current.rows.length ? "No match in this ranking." : "No comparable data in this run.";
+    scroller.hidden = !visible;
+    scroller.scrollTop = 0;
   }
-  if (Array.isArray(receipt.links)) {
-    const links = element("div", "info");
-    for (const [i, url] of receipt.links.entries()) {
-      const link = sourceLink(url, "Example " + (i + 1));
-      if (link) links.append(link);
-    }
-    if (links.childElementCount) info.append(links);
+  function select(view) {
+    current = view;
+    for (const entry of views) entry.control.setAttribute("aria-pressed", String(entry === view));
+    description.textContent = view.explanation + " Equal counts share a rank.";
+    scroller.classList.toggle("matched", !!view.matched);
+    table = rankTable(view.rows, view);
+    scroller.replaceChildren(table);
+    filterRows();
   }
-  return info;
+  for (const view of views) {
+    const b = view.control = button(null, "rank-switch", () => select(view));
+    b.append(element("span", "", join([view.label, view.rows.length + (view.rows.length === 1 ? " subject" : " subjects")])));
+    const first = view.rows[0];
+    if (first && first.rank != null) {
+      const leaders = view.rows.filter(row => row.rank === first.rank);
+      const tie = leaders.length > 1;
+      b.append(element("strong", "", leaders.map(row => row.term).join(" · ")),
+        element("span", "", join([tie ? "Tied for first" : "First", numberLabel(first.owners) + " " + view.unit + (first.owners === 1 ? "" : "s") + (tie ? " each" : "")])));
+    } else b.append(element("strong", "", "No data"));
+    switches.append(b);
+  }
+  search.addEventListener("input", filterRows);
+  select(views.find(view => view.rows.length) || views[0]);
 }
 
 function jumpTo(job) {
@@ -300,13 +457,33 @@ function renderTask(job) {
   const body = element("div");
   const heading = element("div", "task-heading");
   heading.append(element("strong", "task-title", task.title || task.id),
-    element("span", result === "Unverified" ? "task-state partial" : "task-state",
+    element("span", "task-state",
       result || statuses.get(stateOf(task))));
   body.append(heading);
-  if (task.description) body.append(element("p", "desc", task.description));
-  if (!result && task.note && task.note !== task.error) body.append(element("p", "note", task.note));
+  const description = task.id === "subject" && !["manual-culture-v11","manual-culture-v12"].includes(run.workflow)
+    ? "Archived subject review. This run predates relative rankings." : task.description;
+  if (description) body.append(element("p", "desc", description.replace(/the verified (subject|promise)/i, "the $1")));
+  if (run?.withdrawn && ["apply", "fit", "proposal", "evaluation", "report"].includes(task.id)) {
+    body.append(element("p", "note", "Archived step · Recommendation withdrawn. See the corrected report."));
+  } else if (!result && task.note && task.note !== task.error) {
+    body.append(element("p", "note", archivedNote(task.note)));
+  }
+  if (task.id === "trend.search" && run?.roblox_sources) {
+    const box = element("div", "format-details");
+    box.append(element("strong", "", "Original chart listings · check each reference in context"));
+    for (const [phrase, games] of Object.entries(run.roblox_sources)) {
+      const group = element("div", "info");
+      group.append(element("strong", "", phrase));
+      for (const [i, url] of games.entries()) {
+        const link = sourceLink(url, (url.includes("/catalog/") ? "Emote " : "Game ") + (i + 1));
+        if (link) group.append(link);
+      }
+      box.append(group);
+    }
+    body.append(box);
+  }
   if (task.id === "format" && task.receipt) body.append(formatDetails(task.receipt));
-  if (requiresSubject() && task.id === "subject" && task.status === "done") body.append(subjectDetails(task));
+  if (ranked(task)) body.append(button("View subject rankings", "text-button", showRanks));
   for (const [key, label] of [["error", "Error"], ["recovery", "Recovery"]]) {
     if (!task[key]) continue;
     const details = element("p", key);
@@ -404,6 +581,10 @@ function renderWorkers() {
   }
 }
 
+function archivedNote(text) {
+  return /^(?:un)?verified$|^No verified viral subject/i.test(text) ? "Archived review" : text;
+}
+
 function renderActivity() {
   const list = issuesOnly ? events.filter(issues) : events;
   $("event-count").textContent = list.length;
@@ -418,7 +599,10 @@ function renderActivity() {
     if (event.worker) meta.append(element("span", "", event.worker));
     item.append(meta);
     const job = event.task && jobs.find(j => j.task.id === event.task);
-    if (event.message && event.message !== job?.task.title) item.append(element("p", "", event.message));
+    const oldSubject = event.task === "subject" && !["manual-culture-v11","manual-culture-v12"].includes(run.workflow);
+    if (event.message && event.message !== job?.task.title && !oldSubject) {
+      item.append(element("p", "", archivedNote(event.message)));
+    }
     if (job) {
       const jump = button(job.task.title || event.task, "", () => jumpTo(job));
       jump.id = "event-" + (events.length - events.indexOf(event));

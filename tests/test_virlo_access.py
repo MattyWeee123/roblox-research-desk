@@ -102,6 +102,14 @@ class ManualRunTests(unittest.TestCase):
         self.assertNotIn(self.key, out.getvalue())
         return json.loads(out.getvalue())
 
+    def test_legacy_batches_cannot_spend_against_a_short_form_study(self):
+        with patch.object(access.tracker, "read", return_value={"workflow":access.tracker.WORKFLOW}):
+            for tool in (social, topic_trends):
+                result = self.cli(tool, status=2)
+                self.assertIn("culture.py", result["error"])
+        self.balance.assert_not_called()
+        self.assertFalse(self.ledger.exists())
+
     def test_format_first_run(self):
         replies = [{"data":[]}] + [{"data":{"videos":[]}} for _ in range(4)]
         with patch.object(social, "request", side_effect=replies) as search, \

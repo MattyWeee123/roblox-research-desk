@@ -128,7 +128,7 @@ class SocialTests(unittest.TestCase):
         self.assertTrue(trend["examples"][0]["verified_fit"])
         self.assertIn("unverified_format_fit", trend["examples"][1]["flags"])
         result = social.formats(doc, NOW + timedelta(hours=4))
-        self.assertIn("stale_or_unknown_refresh", result["flags"])
+        self.assertEqual(result["age_seconds"], 4*3600)
 
     def test_formats_only_plan_and_export_never_read_credentials(self):
         with patch("virlo_access.credential", side_effect=AssertionError):
@@ -180,8 +180,8 @@ class SocialTests(unittest.TestCase):
         self.assertEqual(result["growing_ids"], [12, 13])
         self.assertEqual([t["creator_change"] for t in result["trends"]], [9, 23, 9, -12])
         stale = social.formats(data, NOW + timedelta(hours=3))
-        self.assertFalse(stale["growing_ids"])
-        self.assertIsNone(stale["trends"][0]["creator_change"])
+        self.assertEqual(stale["growing_ids"], [12,13])
+        self.assertEqual(stale["trends"][0]["creator_change"], 9)
 
     def test_legacy_bundle_and_denied_reservation(self):
         self.reserve.return_value = "Unavailable"

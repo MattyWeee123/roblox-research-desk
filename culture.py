@@ -1,27 +1,27 @@
 """On-demand cultural discovery. A preview never makes a request.
 
-The public feeds and platform charts are lead generators. Preserve unknowns.
+Roblox supplies leads. Check them on TikTok, Instagram Reels and YouTube Shorts. Preserve unknowns.
 Provider docs: https://dev.virlo.ai/docs/{hashtags,search,raw,credits}
 """
 import argparse
 from datetime import datetime, timedelta, timezone
-from email.utils import parsedate_to_datetime
 import http.client
 import json
 from pathlib import Path
 import re
 import sys
-from urllib.parse import urlencode, quote
-from xml.etree import ElementTree
+from urllib.parse import urlencode
 
-import public_feed
 import social
+import shortlists
 import tracker
 import virlo_access
 
-PLATFORMS = ("tiktok", "instagram", "youtube")
+PLATFORMS = shortlists.PLATFORMS
+# Two platform hashtag charts and one search page per platform, 5 credits each.
+DISCOVERY_CREDITS = 3 * 5 * len(PLATFORMS)
 ROOT = Path(__file__).resolve().parent / ".desk"
-ERRORS = (ValueError, KeyError, TypeError, AttributeError, http.client.HTTPException, OSError)
+ERRORS = (OverflowError, ValueError, KeyError, TypeError, AttributeError, http.client.HTTPException, OSError)
 
 
 def discovery(now):
@@ -76,15 +76,44 @@ def compare(recent, prior):
 
 
 def page(data, platform, now):
+    if platform not in PLATFORMS or not isinstance(data["videos"], list):
+        raise ValueError("Expected TikTok videos, Instagram Reels or YouTube Shorts.")
     seen, videos = set(), []
     for row in data["videos"]:
         video = social.video(row, platform, now, seen)
+        if not video["url"] or "duplicate" in video["flags"]:
+            continue
         info = row.get("intelligence") or {}
         video.update(subject=info.get("primary_topic"), description=str(row.get("description") or "")[:300],
                      hashtags=row.get("hashtags"), summary=str(info.get("summary") or "")[:320])
         videos.append(video)
-    return dict(videos=videos, applied=data.get("applied"), relaxed=data.get("not_applied"),
-                more=data.get("has_more"), total=data.get("total"), thin=data.get("thin"))
+    excluded = len(data["videos"]) - len(videos)
+    return dict(videos=videos, excluded=excluded,
+                applied=data.get("applied"), relaxed=data.get("not_applied"),
+                more=data.get("has_more"), total=data.get("total"), thin=data.get("thin"),
+                overview=None if excluded or data.get("not_applied") else data.get("overview"))
+
+
+def visibility(platforms):
+    """Count broad video rows only. A ranked page cannot estimate trend recall."""
+    def counts(rows, total):
+        pct = None
+        if rows is not None and type(total) is int and total > 0 and rows <= total:
+            pct = round(rows * 100 / total, 5)
+        return dict(rows=rows, matches=total, page_pct=pct)
+
+    pages = {}
+    for platform in PLATFORMS:
+        page_data = platforms.get(platform, {}).get("videos") or {}
+        rows = page_data.get("videos")
+        pages[platform] = counts(len(rows) if isinstance(rows, list) else None,
+                                 page_data.get("total"))
+    combined = None
+    if all(row["rows"] is not None and type(row["matches"]) is int
+           and row["matches"] >= row["rows"] for row in pages.values()):
+        combined = counts(sum(row["rows"] for row in pages.values()),
+                          sum(row["matches"] for row in pages.values()))
+    return dict(by_platform=pages, combined=combined, trend_recall=None)
 
 
 def scan(now, fetch):
@@ -101,90 +130,98 @@ def scan(now, fetch):
         dst["chart"] = compare(dst.get("recent", {}), dst.get("prior", {}))
         dst["prior_size"] = len(dst.get("prior", {}))
         dst["prior_only"] = sorted(set(dst.pop("prior", {})).difference(dst.pop("recent", {})))
+    result["visibility"] = visibility(result["platforms"])
     return result
 
 
-def searches(xml, now):
-    result = []
-    for item in ElementTree.fromstring(xml).findall("./channel/item"):
-        stamp = parsedate_to_datetime(item.findtext("pubDate"))
-        if not timedelta(0) <= now - stamp <= timedelta(days=7):
-            continue
-        result.append(dict(query=item.findtext("title"), date=stamp.isoformat(),
-                           traffic=item.findtext("{*}approx_traffic")))
-    return result
-
-
-def free(now):
-    result = dict(as_of=now.isoformat(), google={}, outliers=[], errors=[])
-    for country in ("US", "GB", "CA", "AU"):
-        conn = http.client.HTTPSConnection("trends.google.com", timeout=15)
-        try:
-            conn.request("GET", "/trending/rss?geo=" + country)
-            res = conn.getresponse()
-            if res.status != 200:
-                raise ValueError()
-            result["google"][country] = searches(res.read(2_000_000), now)
-        except ERRORS + (ElementTree.ParseError,):
-            result["errors"].append("Google Trends " + country)
-        finally:
-            conn.close()
-    try:
-        rows = public_feed.fetch()
-        for row in rows:
-            result["outliers"].append({k:row.get(k) for k in
-                ("title", "platform", "handle", "postLink", "views", "contentType", "outlierScore")})
-    except ERRORS:
-        result["errors"].append("Viral Outliers")
-    return result
+def links(now):
+    """Offline starting links only. An operator must inspect the three feeds."""
+    return dict(as_of=now.isoformat(), mode="manual_links", credits=0, posts_collected=0,
+                links={"tiktok": "https://www.tiktok.com/explore",
+                       "instagram": "https://www.instagram.com/reels/",
+                       "youtube": "https://www.youtube.com/shorts/"},
+                note="No posts fetched. Inspect TikTok videos, Instagram Reels and YouTube Shorts manually.")
 
 
 def lookup(platform, action, term):
+    if platform not in PLATFORMS or action not in ("search", "transcript", "detail", "comments", "creator_videos"):
+        raise ValueError("Choose TikTok, Instagram or YouTube and search, transcript, detail, comments or creator_videos.")
     if not term.strip() or len(term) > 200 or "virlo_tkn_" in term.lower():
         raise ValueError("Use a public keyword or video ID.")
+    if action == "creator_videos":
+        handle = term.removeprefix("@")
+        if not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,79}", handle):
+            raise ValueError("Use a public creator handle.")
+        return f"/v1/raw/{platform}/creator/{handle}/videos"
     if action == "search":
         return f"/v1/raw/{platform}/search?" + urlencode({"q":term})
     if action == "transcript" and platform == "instagram":
         raise ValueError("Reels transcripts are unavailable.")
+    # On YouTube a transcript or comments response alone cannot establish short form.
+    # Supply the ID from the verified /shorts/ link found in search.
+    if platform == "youtube" and not re.fullmatch(r"[a-zA-Z0-9_-]{11}", term):
+        raise ValueError("Use the 11-character video ID from a verified YouTube Short.")
     if not re.fullmatch(r"[a-zA-Z0-9_-]{1,50}", term):
         raise ValueError("Use a public post ID.")
     path = "video" if action == "detail" else "video/" + action
     return f"/v1/raw/{platform}/{path}?" + urlencode({"id":term})
 
 
-def performance(tag, now, fetch=None):
-    """Check a specific tag even if it was absent from the top 100."""
-    tag = tag.lstrip("#").casefold()
-    if not re.fullmatch(r"[\w]{1,100}", tag) or "virlo_tkn_" in tag:
-        raise ValueError("Use one hashtag.")
-    result = dict(tag=tag, scope="Virlo combined tag data, not a subject or unique audience",
-                  credits=10, queries=[], errors=[])
-    for label, days in (("recent", 1), ("prior", 8)):
-        end = now.astimezone(timezone.utc).date() - timedelta(days=days)
-        query = urlencode(dict(start_date=str(end - timedelta(days=6)), end_date=str(end)))
-        url = f"/v1/hashtags/{quote(tag)}/performance?{query}"
-        result["queries"].append(url)
-        if fetch:
-            try:
-                row = fetch(url)["data"]
-                if (str(row["hashtag"]).casefold().lstrip("#") != tag
-                        or type(row["video_count"]) is not int or row["video_count"] < 0):
-                    raise ValueError()
-                result[label] = {k:row.get(k) for k in ("video_count","total_views")}
-            except ERRORS as err:
-                result["errors"].append(dict(part=label, error=type(err).__name__))
-    prior = result.get("prior", {}).get("video_count")
-    if prior and "recent" in result:
-        result["post_growth_pct"] = round(100 * (result["recent"]["video_count"] / prior - 1), 2)
-    return result
+def lookup_result(platform, action, data, term=None):
+    """Drop other platforms, photo posts and ambiguous links from named searches."""
+    if platform not in PLATFORMS:
+        raise ValueError("Unsupported discovery source.")
+    if action == "transcript":
+        if (platform == "instagram" or not isinstance(data, dict) or data.get("platform") != platform
+                or not data.get("video_id") or (term is not None and data["video_id"] != term)):
+            raise ValueError("Transcript does not match the requested TikTok video or YouTube Short.")
+        return data
+    if action == "comments":
+        return data
+    multiple = action in ("search", "creator_videos")
+    rows = data if multiple else [data]
+    if not isinstance(rows, list):
+        raise ValueError("Expected video search results.")
+    seen, eligible = set(), []
+    now = datetime.now(timezone.utc)
+    for row in rows:
+        if action == "creator_videos":
+            author = str((row.get("author") or {}).get("handle") or "").lstrip("@").casefold()
+            if not author or author != (term or "").lstrip("@").casefold():
+                continue
+        video = social.video(row, platform, now, seen)
+        if video["url"] and "duplicate" not in video["flags"]:
+            eligible.append(row)
+    if multiple:
+        return eligible
+    if not eligible or (term is not None and str(eligible[0].get("id")) != term):
+        raise ValueError("Could not confirm the requested TikTok video, Instagram Reel or YouTube Short.")
+    return eligible[0]
+
+
+def save_search(run_id, step, platform, term, items):
+    """Keep public source identity and dates. Discard private media links and account data."""
+    from short_evidence import stamp
+    records = []
+    for row in items:
+        link = row["url"].split("?",1)[0].split("#",1)[0]
+        records.append({"url":link, "published":stamp(row.get("published_at"))})
+    dest = tracker.run_folder(ROOT,run_id) / "validation" / f"{step}.json"
+    tracker.atomic_write(dest,json.dumps(dict(term=term.strip().casefold(),platform=platform,items=records)))
 
 
 def live_key(run_id, stage, amount):
     run = tracker.read(ROOT, run_id)
-    allowed = ["trend.topics"] if stage == "culture" else ["trend." + x for x in PLATFORMS] + ["trend.topics"]
+    if stage == "culture" and run["workflow"] == tracker.WORKFLOW:
+        raise ValueError("Use the Roblox scan first, then a targeted --lookup. No broad Virlo batch.")
+    allowed = ["trend." + x for x in PLATFORMS] + ["trend.topics", "trend.formats"]
+    if (run.get("stages") and "trend.scan" in tracker.tasks(run) and any(tracker.tasks(run)[k]["status"]!="done"
+            for k in ("trend.scan","trend.search"))):
+        raise ValueError("Complete Roblox discovery and search before paid checks.")
     if (run["finished"] or run["date"] != tracker.local_day() or run["workflow"] != tracker.WORKFLOW
             or not any(tracker.tasks(run)[k]["status"] == "running" for k in allowed)):
         raise ValueError("Start the corresponding manual research step first.")
+    tracker.verify_lock(ROOT, run)
     key = virlo_access.credential()
     if not key:
         raise ValueError("Virlo key unavailable.")
@@ -197,44 +234,47 @@ def live_key(run_id, stage, amount):
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     mode = p.add_mutually_exclusive_group()
-    mode.add_argument("--live", metavar="RUN", help="Run one prepaid request or discovery batch")
-    mode.add_argument("--free", action="store_true", help="Read Viral Outliers and Google Trends RSS")
-    checks = p.add_mutually_exclusive_group()
-    checks.add_argument("--compare-tag")
-    checks.add_argument("--lookup", nargs=3, metavar=("PLATFORM","ACTION","QUERY_OR_ID"))
+    mode.add_argument("--live", metavar="RUN", help="Run one targeted prepaid lookup after Roblox discovery")
+    mode.add_argument("--links", action="store_true", help="Just print manual links, offline")
+    mode.add_argument("--free", action="store_true", help="Read short-form charts and public previews, no paid calls")
+    p.add_argument("--lookup", nargs=3, metavar=("PLATFORM","ACTION","QUERY_OR_ID"),
+                   help="Search, creator_videos, detail or comments on all three feeds. TikTok and YouTube Shorts transcripts only.")
     p.add_argument("--step", type=int, help="Unique check number within this manual run")
     a = p.parse_args(argv)
     now = datetime.now(timezone.utc)
-    if a.step is not None and not (a.lookup or a.compare_tag):
-        p.error("--step only applies to a single lookup or tag comparison.")
-    if a.compare_tag is not None:
-        if a.free or (a.live and (not a.step or a.step < 1)):
-            p.error("Use a positive --step with a live tag comparison.")
-        result = performance(a.compare_tag, now)
-        if a.live:
-            key = live_key(a.live, "check" + str(a.step), result["credits"])
-            result = performance(a.compare_tag, now, lambda url: request(key, url))
-    elif a.lookup:
+    if a.step is not None and not a.lookup:
+        p.error("--step only applies to a single lookup.")
+    if a.lookup:
         platform, action, term = a.lookup
-        if a.free or platform not in PLATFORMS or action not in ("search","transcript","detail","comments"):
-            p.error("Choose a supported platform and search, transcript, detail or comments.")
-        path = lookup(platform, action, term)
+        if a.free or a.links:
+            p.error("Lookups require a Virlo preview or --live.")
+        try:
+            path = lookup(platform, action, term)
+        except ValueError as exc:
+            p.error(str(exc))
         if a.live:
             if not a.step or a.step < 1:
                 p.error("Give a positive --step for this lookup.")
             key = live_key(a.live, "check" + str(a.step), 1)
-            result = request(key, path)["data"]
+            result = lookup_result(platform, action, request(key, path)["data"], term)
+            if action == "search":
+                save_search(a.live, a.step, platform, term, result)
         else:
             result = dict(path=path, credits=1)
+    elif a.links:
+        result = links(now)
     elif a.free:
-        result = free(now)
+        result = dict(as_of=now.isoformat(), mode="free", credits=0,
+                      discovery=shortlists.supplement({}, now, ROOT))
     elif a.live:
-        key = live_key(a.live, "culture", 45)
-        result = scan(now, lambda url, body: request(key, url, body))
+        p.error("Choose a targeted --lookup and --step after roblox_trends.py. Broad paid scans are retired.")
     else:
-        result = dict(credits=45, requests=list(discovery(now)))
+        result = dict(credits=0, first="python3 roblox_trends.py RUN scan", credits_per_lookup=1,
+                      platforms=PLATFORMS, actions=["search","detail","comments","transcript","creator_videos"],
+                      note="No Instagram transcript endpoint. Pass --lookup to preview one request.")
     print(json.dumps(result, ensure_ascii=False))
-    return 1 if isinstance(result, dict) and result.get("errors") else 0
+    return 1 if (isinstance(result, dict) and
+                 (result.get("errors") or (not a.lookup and result.get("discovery", {}).get("gaps")))) else 0
 
 
 if __name__ == "__main__":

@@ -174,8 +174,8 @@ def formats(doc, now):
     flags, trends, seen, ids = set(), [], set(), set()
     updated = (doc.get("meta") or {}).get("updated_at")
     stamp = parsed_time(updated)
-    if not stamp or not timedelta(0) <= now - stamp <= timedelta(hours=2):
-        flags.add("stale_or_unknown_refresh")
+    if not stamp or stamp > now:
+        flags.add("invalid_or_unknown_refresh")
     pagination = doc.get("pagination") or {}
     if (pagination.get("has_next_page") is not False or pagination.get("has_prev_page")
             or pagination.get("total", len(doc["data"])) != len(doc["data"])):
@@ -198,7 +198,7 @@ def formats(doc, now):
                 or not counts_ok):
             issues.add("incomplete_metadata")
         row["creator_change"] = (row["creators_7d"] - row["creators_prev_7d"]
-                                 if counts_ok and "stale_or_unknown_refresh" not in flags else None)
+                                 if counts_ok and "invalid_or_unknown_refresh" not in flags else None)
         row["examples"] = format_examples(item.get("examples"), now, seen, issues)
         if not row["examples"]:
             issues.add("no_examples")
@@ -211,7 +211,8 @@ def formats(doc, now):
         trends.append(row)
     if not trends:
         flags.add("no_results")
-    return dict(scope="global", updated_at=updated, total=pagination.get("total"), growing_ids=growing,
+    return dict(scope="global", updated_at=updated, age_seconds=(now-stamp).total_seconds() if stamp else None,
+                total=pagination.get("total"), growing_ids=growing,
                 flags=sorted(flags), trends=trends,
                 warning="Discovery may lag about four days. The last seven daily counts are partial. "
                         "Compare creators_7d with creators_prev_7d. Verify Roblox adoption separately.")

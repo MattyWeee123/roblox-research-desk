@@ -79,6 +79,31 @@ class DashboardTests(unittest.TestCase):
         report.symlink_to(other)
         self.assertEqual(self.request(path)[0], 404)
 
+    def test_withdrawal_preserves_original_and_other_runs(self):
+        rid = tracker.create(self.root)
+        run = tracker.read(self.root, rid)
+        run.update(finished="2026-12-16T00:30:00Z", report=True)
+        tracker.save(self.root, run)
+        folder = tracker.run_folder(self.root, rid)
+        original = folder / "report.md"
+        original.write_text("Original")
+        overlay = self.root / "withdrawals" / (rid + ".md")
+        overlay.parent.mkdir()
+        overlay.write_text("Corrected")
+        data = json.loads(self.request("/api/state?run=" + rid)[2])["run"]
+        self.assertTrue(data["withdrawn"])
+        self.assertEqual(data["decision"], "hold")
+        self.assertEqual(self.request("/report?run=" + rid)[2], b"Corrected")
+        self.assertEqual(tracker.read(self.root, rid), run)
+        self.assertEqual(original.read_text(), "Original")
+        overlay.unlink()
+        overlay.symlink_to(original)
+        self.assertIsNone(tracker.withdrawal(self.root, rid))
+        self.assertEqual(self.request("/report?run=" + rid)[2], b"Original")
+        self.assertNotIn("withdrawn", tracker.state(self.root,rid)["run"])
+        other = tracker.create(self.root)
+        self.assertNotIn("withdrawn", tracker.state(self.root,other)["run"])
+
     def test_rejects_remote_hosts_writes_and_invalid_paths(self):
         self.assertEqual(self.request("/", Host=f"example.com:{self.port}")[0], 403)
         self.assertEqual(self.request("/api/state", **{"Sec-Fetch-Site": "cross-site"})[0], 403)

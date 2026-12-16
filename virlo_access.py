@@ -68,6 +68,22 @@ def reserve(key, stage, credits, *, run_id=None):
             or not valid_stage(stage)
             or type(credits) is not int or credits < 1):
         return "Invalid Virlo run ID, stage or batch cost."
+    if tracker.RUN_ID.fullmatch(run_id):
+        try:
+            study = tracker.read(LEDGER.parent, run_id)
+        except KeyError:
+            study = {}  # A standalone reservation.
+        except (ValueError, OSError):
+            return "Cannot verify the research workflow. No paid request sent."
+        if study.get("workflow") == tracker.WORKFLOW and stage.startswith("check"):
+            try:
+                if study.get("finished"):
+                    return "This study is closed."
+                tracker.verify_lock(LEDGER.parent, study)
+            except (TypeError, ValueError, OSError, KeyError):
+                return "Missing or changed Roblox ranking. No paid request sent."
+        elif study.get("workflow") in (tracker.WORKFLOW, "manual-culture-v11", "manual-culture-v10", "manual-culture-v9", "manual-culture-v8"):
+            return "Use culture.py for this short-form study."
     try:
         account = balance(key)
         if account.get("verified") is not True or type(account.get("credits_remaining")) is not int:

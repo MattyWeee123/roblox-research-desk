@@ -89,6 +89,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/report":
             if not run_id:
                 return self._reply(400, b"Specify a run.")
+            revised = tracker.withdrawal(data_dir, run_id)
+            if revised and tracker.read(data_dir, run_id).get("finished"):
+                return self._file(revised, "text/plain")
             return self._file(data_dir / "runs" / run_id / "report.md", "text/plain")
         try:
             payload = json.dumps(tracker.state(data_dir, run_id), allow_nan=False).encode()

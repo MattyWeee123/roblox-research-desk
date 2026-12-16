@@ -5,6 +5,7 @@ from statistics import median
 from urllib.parse import urlsplit
 
 from social import PATHS
+import salience
 
 
 def _text(row, field):
@@ -66,6 +67,9 @@ def analyze(run, review):
         raise ValueError("This run predates format discovery.")
     name = _text(review, "name")
     source = _text(review, "source")
+    platforms = salience.allowed(run.get("workflow"))
+    if platforms and salience.post_platform(source) not in platforms:
+        raise ValueError("Link an eligible short-form video for the format.")
     url = urlsplit(source)
     if url.scheme != "https" or not url.hostname or url.username is not None or url.password is not None:
         raise ValueError("Provide a public HTTPS format source.")
@@ -78,12 +82,15 @@ def analyze(run, review):
     reasons = []
     if steps["trend.formats"]["status"] != "done" or review.get("as_of") != run["date"]:
         reasons.append("No current format discovery receipt")
-    if current is None or previous is None or current <= previous or current < 2:
+    if current is None or previous is None or current <= previous:
         reasons.append("Weekly creator growth unconfirmed")
     clips = review["clips"]
     if any(not isinstance(c, dict) or not isinstance(c.get("controls", []), list)
            or any(not isinstance(x, dict) for x in c.get("controls", [])) for c in clips):
         raise ValueError("Use objects for clips and their baseline controls.")
+    # _baseline also requires each control to be on its example's platform.
+    if platforms and any(salience.post_platform(c.get("url")) not in platforms for c in clips):
+        raise ValueError("Use eligible short-form videos for examples.")
     links = [_link(c) for c in clips]
     excluded = {(p, vid) for p, vid, _ in links}
     examples, seen, handles, creators, wins = [], set(), set(), set(), set()
@@ -94,7 +101,7 @@ def analyze(run, review):
         identities = {(platform, creator)}
         if platform == "tiktok":
             identities.add((platform, _handle(link).lstrip("@")))
-        if (steps["trend." + platform]["status"] != "done"
+        if (steps.get("trend." + platform, {}).get("status") != "done"
                 or clip.get("filter") not in ("direct", "exact")
                 or not all(clip.get(k) is True for k in ("roblox", "original", "organic", "matches"))
                 or not isinstance(clip.get("date"), str)
@@ -110,10 +117,10 @@ def analyze(run, review):
             wins.add(creator)
         examples.append(dict(creator=creator, platform=platform, url=link, date=clip["date"],
                              baseline=typical, controls=controls, ratio=ratio))
-    if len(creators) < 2:
-        reasons.append("Fewer than two independent Roblox creators")
-    if len(wins) < 2:
-        reasons.append("Fewer than two independent creators beat matched baselines")
+    if not clips or len(examples) != len(clips):
+        reasons.append("Missing or unmatched clip evidence")
+    if creators != wins:
+        reasons.append("Matched creator comparisons are incomplete or mixed")
     receipt = dict(name=name, creators_7d=current, creators_prev_7d=previous,
                    creator_count=len(creators), compared=sum(x["ratio"] is not None for x in examples),
                    above_baseline=sum(x["ratio"] is not None and x["ratio"] > 1 for x in examples),

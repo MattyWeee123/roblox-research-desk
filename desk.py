@@ -60,8 +60,10 @@ def show_status(data, rid):
         print("No runs yet. Use python3 desk.py start.")
         return
     print(f"{state['id']}  {state['status']}  {state['progress']}%")
-    if state.get("decision") == "hold":
-        print("No game recommendation · no verified viral subject")
+    if state.get("withdrawn"):
+        print("Recommendation withdrawn · original checks below · see corrected report")
+    elif state.get("decision") == "hold":
+        print("No single subject selected · review the ranking and evidence")
     for s in state["stages"]:
         print(f"{s['title']} ({s['status']})")
         for t in s["tasks"]:
@@ -72,7 +74,11 @@ def show_status(data, rid):
             if tracker.VIDEO.fullmatch(t["id"]) and t["status"] == "done":
                 print("   ", t["source"])
             if t["id"] in {"format", "subject", "fit"} and t["status"] == "done":
-                print("   ", t["note"], (t.get("receipt") or {}).get("name", ""))
+                detail = t.get("receipt") or {}
+                if t["id"] == "subject" and detail.get("audit"):
+                    print("    Reach", t["note"], detail["name"], "·", "growth measured" if detail.get("growth") else "growth unknown")
+                else:
+                    print("   ", t["note"], detail.get("summary") or detail.get("name") or "")
             if t["status"] in {"failed", "waiting", "skipped"}:
                 print("   ", t["note"], t["recovery"] or "")
 
@@ -89,6 +95,11 @@ def source_index(data, rid):
 
     def label(s):
         return html.escape(s).replace("|", "&#124;").replace("[", "&#91;").replace("]", "&#93;").replace("\n", " ")
+
+    def platform_name(key):
+        if run.get("workflow") in (tracker.WORKFLOW, "manual-culture-v11", "manual-culture-v10", "manual-culture-v9"):
+            return {"tiktok": "TikTok", "instagram": "Instagram Reels", "youtube": "YouTube Shorts"}.get(key, key)
+        return key
 
     rows, count, covered, earlier = [], 0, 0, 0
     for entry in selection["queue"]:
@@ -108,6 +119,7 @@ def source_index(data, rid):
         name = f'[{label(entry["game"])}]({entry["url"]})'
         rows.append(f'| {i} | {name} | ' + ' | '.join(links) + ' |')
     chart = tasks["chart.all.E"]["source"]
+    withdrawn = run.get("finished") and tracker.withdrawal(data, rid)
     trends = []
     if "subject" in tasks:
         trends = ["", "## Trend coverage", "",
@@ -119,6 +131,10 @@ def source_index(data, rid):
                 link = quote(task["source"], safe=":/?&=+%#@-,._~")
                 title = f"[{title}]({link})"
             note = label(task["note"] or "")
+            if key == "trend.search" and run.get("roblox_sources"):
+                for phrase, urls in run["roblox_sources"].items():
+                    note += " · " + label(phrase) + " " + ", ".join(
+                        f'[game {i}]({quote(url, safe=":/")})' for i, url in enumerate(urls,1))
             if key == "format" and task.get("receipt"):
                 r = task["receipt"]
                 previous, current = (r.get(k) for k in ("creators_prev_7d", "creators_7d"))
@@ -129,28 +145,51 @@ def source_index(data, rid):
                     note += f' · [clip {n}]({quote(link, safe=":/@-._~")})'
             if key == "subject" and task.get("receipt"):
                 r = task["receipt"]
+                if r.get("basis") == "relative":
+                    if withdrawn:
+                        trends.append(f'| {title} | archived | Recommendation withdrawn. See the audit. |')
+                        continue
+                    note += (f' · {len(r["ranking"])} subjects · {len(r["comparison"])} targeted searches'
+                             f' · {label(r["summary"])}')
+                    trends.append(f'| {title} | {task["status"]} | {note} |')
+                    continue
                 note += (f' · {label(r["name"])} · {r["source_date"]} · {r["status"]}'
                          f' · {r["creator_count"]} independent ' +
                          ('creators' if r.get("basis") == "culture" else 'Roblox creators'))
                 if r.get("basis") == "culture":
                     note += ' · communities ' + label(", ".join(r["communities"]))
-                    note += ' · ' + label(", ".join(f"{k} {v:,} views" for k,v in r["platform_views"].items()))
+                    note += ' · ' + label(", ".join(f"{platform_name(k)} {v:,} views" for k,v in r["platform_views"].items()))
+                    if r.get("audit"):
+                        check = r["audit"]
+                        note += f' · {check["start"]} to {check["end"]} UTC'
+                        for origin in ("discovery", "corroboration"):
+                            if check.get(origin):
+                                note += f' · [{origin}]({quote(check[origin]["url"], safe=":/@-._~")})'
+                        for key_name, group in check["groups"].items():
+                            platform = platform_name(key_name)
+                            note += f' · {platform} without largest {group.get("plays_without_biggest", "unknown")}'
+                        if not r.get("growth"):
+                            note += " · growth unknown"
                     if r.get("growth"):
                         g = r["growth"]
-                        note += f' · {g["metric"]} {g["previous"]} → {g["current"]}'
+                        scope = platform_name(g["platform"]) + " " if g.get("platform") else ""
+                        note += f' · {scope}{g["metric"]} {g["previous"]} → {g["current"]}'
                 if "views_per_hour" in r:
                     note += f' · {r["views_per_hour"]} views/hour at {r["updated_at"]}'
                 elif "creators_7d" in r:
                     note += f' · weekly creators {r["creators_prev_7d"]} → {r["creators_7d"]}'
                 for post in r["posts"]:
                     note += f' · [{label(post["creator"])} · {post["date"]}]({quote(post["url"], safe=":/@-._~")})'
+                    if post.get("evidence") and post["evidence"] != post["url"]:
+                        note += f' · [review]({quote(post["evidence"], safe=":/@-._~%")})'
                 for reason in r["reasons"]:
                     note += " · " + label(reason)
             trends.append(f'| {title} | {task["status"]} | {note} |')
         if run.get("decision") == "hold":
-            trends.extend(["", "**No game recommendation.** No viral subject passed verification."])
+            trends.extend(["", "**No game recommendation.** No unique subject was selected."])
     return "\n".join([
         f'# Roblox Top Earning · {run["date"]}',
+        *(["", "**Recommendation withdrawn.** The following are the original observations. See the correction attached to this run."] if withdrawn else []),
         "",
         f'[Worldwide, all devices and ages]({chart}) · Snapshot taken {selection["fetched"]}.',
         'The chart link opens the live list. This table preserves the ranks at collection.',
@@ -158,6 +197,7 @@ def source_index(data, rid):
         f'**{covered}/{screen.SIZE} games with three reviews · {count}/{screen.SIZE * 3} linked transcripts**',
         "",
         f'{earlier} reviews carried over from earlier work.' if earlier else "",
+        "A timestamp link records a reviewer citation. It cannot establish how much of a video was read.",
         'Upload ages are relative to the study date. Each video link opens the cited passage.',
         'Some creators appear across several games. Auto-generated captions may contain errors.',
         "",
@@ -183,6 +223,10 @@ def parser():
     commands.add_parser("status").add_argument("run", nargs="?")
     commands.add_parser("queue").add_argument("run")
     commands.add_parser("sources").add_argument("run")
+    rank = commands.add_parser("rank", help="Freeze the Roblox order before validation. Read a candidate array on stdin.")
+    rank.add_argument("run")
+    rank.add_argument("--worker", default="Coordinator")
+    rank.add_argument("--preview", action="store_true")
     for name in ("format", "subject"):
         sub = commands.add_parser(name, help=f"Check a {name} and matching posts from JSON on stdin")
         sub.add_argument("run")
@@ -202,7 +246,7 @@ def parser():
     sub = commands.add_parser("finish")
     sub.add_argument("run")
     sub.add_argument("--worker", default="Coordinator", help="Worker holding the report task")
-    sub.add_argument("--report", type=Path, help="Also store a user-requested Markdown copy locally")
+    sub.add_argument("--report", type=Path, help="Store optional reviewer notes separately from the automatic decision")
     return p
 
 
@@ -232,16 +276,20 @@ def execute(args):
             print("Ready for agent research. Follow AGENTS.md and check status before assigning work.")
     elif args.command == "status":
         show_status(data, args.run)
+    elif args.command == "rank":
+        from evidence import read
+        result = tracker.lock_ranking(data, args.run, read(sys.stdin), preview=args.preview, worker=args.worker)
+        print(json.dumps(result, ensure_ascii=False, indent=2))
     elif args.command == "sources":
         print(source_index(data, args.run))
     elif args.command in {"format", "subject"}:
         import evidence
         import format_evidence
-        import subject_evidence
         review = evidence.read(sys.stdin)
         if args.preview:
-            checker = subject_evidence if args.command == "subject" else format_evidence
-            result = checker.analyze(tracker.read(data, args.run), review)
+            run = tracker.read(data, args.run)
+            result = (tracker.check_subject(data, run, review) if args.command == "subject"
+                      else format_evidence.analyze(run, review))
         else:
             result = tracker.mark(data, args.run, args.command, "done", worker=args.worker,
                                   **{args.command + "_review": review})
@@ -275,7 +323,7 @@ def execute(args):
             if not content.strip() or len(content) > 100000:
                 raise ValueError("Use a nonempty Markdown brief under 100,000 characters.")
         held = tracker.read(data, args.run).get("decision") == "hold"
-        note = "Brief ready. See the local report." if content else "Brief ready in the research chat."
+        note = "Decision generated from locked evidence. See the local report."
         tracker.mark(data, args.run, "report", "done", report=content, worker=args.worker,
                      note="Evidence report only. No game recommendation." if held else note)
         print(args.run, tracker.state(data, args.run)["run"]["status"])

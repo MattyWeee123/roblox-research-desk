@@ -88,17 +88,23 @@ class EvidenceTests(TestCase):
 
     def test_order_and_coverage(self):
         ids = list(tracker.tasks(self.run))
-        self.assertEqual(len(ids), 270)
+        discovery = ["trend.scan", "trend.search", "trend.activity", "trend.topics", "trend.formats"]
+        self.assertEqual(len(ids), 272)
+        self.assertEqual([key for key in ids if key.startswith("trend.")],
+                         [*discovery, "trend.tiktok", "trend.instagram", "trend.youtube"])
+        self.assertEqual(sum(bool(tracker.VIDEO.fullmatch(key)) for key in ids), 150)
         self.assertEqual(ids[-3:], ["proposal", "evaluation", "report"])
-        self.assertIn("trend.instagram", tracker.prerequisites(self.run, "format"))
-        self.assertIn("trend.instagram", tracker.prerequisites(self.run, "subject"))
         self.assertNotIn("subject", tracker.prerequisites(self.run, "format"))
         self.assertIn("format", tracker.prerequisites(self.run, "subject"))
         self.assertIn("format", tracker.prerequisites(self.run, "apply"))
-        self.assertIn("trend.formats", tracker.prerequisites(self.run, "trend.topics"))
-        for platform in ("tiktok", "youtube", "instagram"):
-            self.assertIn("trend.formats", tracker.prerequisites(self.run, "trend." + platform))
-        self.assertNotIn("trend.instagram", tracker.prerequisites(self.run, "audit"))
+        for i, key in enumerate(discovery):
+            self.assertEqual(tracker.prerequisites(self.run, key), discovery[:i])
+        for platform in ("tiktok", "instagram", "youtube"):
+            key = "trend." + platform
+            self.assertEqual(tracker.prerequisites(self.run, key), discovery)
+            self.assertIn(key, tracker.prerequisites(self.run, "format"))
+            self.assertIn(key, tracker.prerequisites(self.run, "subject"))
+            self.assertNotIn(key, tracker.prerequisites(self.run, "audit"))
         self.assertIn("framework", tracker.prerequisites(self.run, "apply"))
         self.assertIn("format", tracker.prerequisites(self.run, "fit"))
         self.assertIn("fit", tracker.prerequisites(self.run, "proposal"))

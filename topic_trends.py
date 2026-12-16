@@ -71,10 +71,10 @@ def topic(item, group, dates, now):
     detected = social.parsed_time(item.get("detected_at"))
     if not momentum or momentum.get("views_per_hour") is None:
         flags.append("unmeasured_momentum")
-    if not updated or not detected or updated - detected < timedelta(hours=6):
-        flags.append("provisional_momentum")
-    if not updated or not timedelta(0) <= now - updated <= timedelta(hours=4):
-        flags.append("stale_or_unknown_check")
+    if not updated or not detected or detected > updated:
+        flags.append("unknown_or_invalid_interval")
+    if not updated or updated > now:
+        flags.append("unknown_or_future_check")
     examples = [social.video(v, v.get("platform"), now, seen)
                 for v in item.get("top_exemplars") or []]
     if not examples:
@@ -82,6 +82,7 @@ def topic(item, group, dates, now):
     return dict(id=subject.get("id"), name=subject["name"], description=subject.get("description"),
                 category=subject.get("category"), local_date=group["local_date"],
                 detected_at=item.get("detected_at"), updated_at=momentum.get("updated_at"),
+                age_seconds=(now-updated).total_seconds() if updated else None,
                 status=momentum.get("status"), views_per_hour=momentum.get("views_per_hour"),
                 flags=flags, examples=examples)
 
