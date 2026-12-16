@@ -1,5 +1,7 @@
 # Roblox Research Desk · v12
 
+[Project handoff and audit status](HANDOFF.md)
+
 Ask Codex to **do market research** in this repository. The [operator instructions](AGENTS.md) guide one manually requested study from all 50 games in the worldwide Top Earning list to a comparison of observed cultural subjects and one original game idea when the evidence supports a playable use. A read-only local dashboard shows each worker, source review, blocker and estimated time remaining.
 
 ## Open the desk
